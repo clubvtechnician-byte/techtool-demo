@@ -1,0 +1,11 @@
+# Private material: tracked in this private repo, but never part of a `git archive`
+# export (the folder served to phones on the LAN). See README "View on a phone".
+# The bare folder lines drop the folders themselves from the archive; the /** lines
+# mark every file inside, which is what `git check-attr` (and the leak guard) sees.
+/docs/superpowers export-ignore
+/docs/superpowers/** export-ignore
+/.superpowers export-ignore
+/.superpowers/** export-ignore
+/test/fixtures/private export-ignore
+/test/fixtures/private/** export-ignore
+*.xlsx export-ignore

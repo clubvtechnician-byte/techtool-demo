@@ -1,0 +1,261 @@
+// Board: today's tasks (with overdue heat), then reports. Wide screens add the day timeline.
+import { html, raw, delegate } from '../dom.js';
+import { openSheet, toast } from '../sheet.js';
+import { can } from '../../core/permissions.js';
+import { boardOrder, taskTag, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
+import { codeOn } from '../../core/roster-merge.js';
+import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
+import { createPhotoUrlCache } from '../photo-urls.js';
+import { createTapShield } from '../tap-shield.js';
+import { openPhotoViewer } from './photo-viewer.js';
+import { renderDayTimeline, dayTimelineVm } from './day-timeline.js';
+
+const boardPhotoUrls = createPhotoUrlCache();
+const safeId = id => String(id).replace(/[^\w-]/g, '');
+const flame = (id) => raw(`<svg class="flame" width="20" height="24" viewBox="0 0 20 24" aria-hidden="true"><defs><linearGradient id="fg-${safeId(id)}" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#FF3D00"/><stop offset=".55" stop-color="#FF9100"/><stop offset="1" stop-color="#FFE082"/></linearGradient></defs><path d="M10 1c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4.5 2-7 2 1.5 2.5 3 2.5 4.5C10.5 8 9 5 10 1z" fill="url(#fg-${safeId(id)})"/></svg>`);
+const CHECK = raw('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>');
+
+// Club wall-clock HH:MM of an ISO instant.
+const clock = iso => fmtTime((dutyNow(new Date(iso)).offset + 360) % 1440);
+
+// Only the last character shares a nowrap span with the flame, so the flame never drops to its own line
+// while long words stay breakable.
+const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('vi', { granularity: 'grapheme' }) : null;
+
+// Splits off the last grapheme so emoji and letters with combining marks stay whole.
+function splitLastGrapheme(text) {
+  const t = text.normalize('NFC').trimEnd();
+  if (!t) return null;
+  if (segmenter) {
+    let last = '';
+    for (const { segment } of segmenter.segment(t)) last = segment;
+    return [t.slice(0, t.length - last.length), last];
+  }
+  const m = /^([\s\S]*?)(\S)\s*$/u.exec(t);
+  return m ? [m[1], m[2]] : null;
+}
+
+function titleWithFlame(title, id) {
+  const parts = splitLastGrapheme(title);
+  if (!parts) return title;
+  return html`${parts[0]}<span class="nowrap">${parts[1]}${flame(id)}</span>`;
+}
+
+function renderTask({ task, occ }, ctx) {
+  const scale = textScale(task.priority, overdueDays(occ.dueDate, ctx.today));
+  const heat = heatLevel(scale);
+  const tag = taskTag(task, { userId: ctx.userId, usersById: ctx.usersById, today: ctx.today, occ });
+  return html`
+    <li class="task" data-heat="${heat}" style="--scale:${scale}">
+      <button type="button" class="tick" data-action="tick" data-occ="${occ.id}" aria-label="Mark done: ${task.title}"></button>
+      <div class="task-body">
+        <button type="button" class="task-title" data-action="task-open" data-occ="${occ.id}">${heat === 3 ? titleWithFlame(task.title, occ.id) : task.title}</button>
+        <span class="task-tag">${tag}</span>
+      </div>
+    </li>`;
+}
+
+function renderCheckedLine(r, canUndo, action, dataAttr, body) {
+  return html`<li class="report report-line">
+    ${canUndo
+      ? html`<button type="button" class="tick is-done" data-action="${action}" ${raw(dataAttr)}="${dataAttr === 'data-occ' ? r.occId : r.logId}" aria-label="Undo: ${r.text}">${CHECK}</button>`
+      : html`<span class="tick is-done" aria-hidden="true">${CHECK}</span>`}
+    <span class="report-text">${body}</span>
+  </li>`;
+}
+
+function renderReport(r, ctx, photoUrls) {
+  const time = clock(r.createdAt);
+  if (r.kind === 'task_done') {
+    return renderCheckedLine(r, can(ctx.actor, 'task.untick', { doneBy: r.author }), 'untick', 'data-occ',
+      html`<b>${r.authorName}</b> Done: ${r.text}, <time>${time}</time>`);
+  }
+  if (r.kind === 'service') {
+    return renderCheckedLine(r, can(ctx.actor, 'content.edit', { ownerId: r.author }), 'service-undo', 'data-log',
+      html`${r.text}, <time>${time}</time>`);
+  }
+  const own = can(ctx.actor, 'content.edit', { ownerId: r.author });
+  return html`<li class="report report-note">
+    <div class="report-head"><b>${r.authorName}</b> <time>${time}</time></div>
+    ${r.text ? html`<p class="report-body">${r.text}</p>` : ''}
+    ${(r.photos || []).length ? html`<div class="report-photos">${r.photos.map(key => photoUrls[key]
+      ? html`<img src="${photoUrls[key]}" alt="Report photo" data-action="photo-open" data-key="${key}" data-report="${r.id}">` : '')}</div>` : ''}
+    ${own ? html`<div class="report-actions">
+      <button type="button" class="link-btn" data-action="report-edit" data-id="${r.id}">Edit</button>
+      <button type="button" class="link-btn danger" data-action="report-delete" data-id="${r.id}">Delete</button>
+    </div>` : ''}
+  </li>`;
+}
+
+// vm: { items: { task, occ }[], reports, ctx, wide, timeline?, photoUrls? }
+export function renderBoard({ items, reports, ctx, wide, timeline = null, photoUrls = {} }) {
+  const isToday = ctx.date === ctx.today;
+  const ordered = boardOrder(items, { userId: ctx.userId, myCode: ctx.myCode, today: ctx.today });
+  const tasks = html`
+    <section class="board-tasks" aria-labelledby="board-tasks-h">
+      <h2 id="board-tasks-h">Today's tasks</h2>
+      ${ordered.length
+        ? html`<ul class="task-list">${ordered.map(i => renderTask(i, ctx))}</ul>`
+        : html`<p class="muted board-empty">Nothing to do today</p>`}
+    </section>`;
+  const reportBlock = html`
+    <section class="board-reports" aria-labelledby="board-reports-h">
+      <div class="reports-head">
+        <h2 id="board-reports-h">${isToday ? html`Today's reports` : html`Reports, ${fmtDay(ctx.date)}`}</h2>
+        <div class="day-nav">
+          <button type="button" class="btn btn-small" data-action="day-prev" data-date="${addDays(ctx.date, -1)}">‹ Previous day</button>
+          <button type="button" class="btn btn-small" data-action="day-next" data-date="${addDays(ctx.date, 1)}"${isToday ? raw(' disabled') : ''}>Next day ›</button>
+        </div>
+      </div>
+      ${reports.length
+        ? html`<ul class="report-list">${reports.map(r => renderReport(r, ctx, photoUrls))}</ul>`
+        : html`<p class="muted board-empty">No reports yet</p>`}
+    </section>`;
+  if (wide && timeline) {
+    return html`<div class="board board-wide">
+      <aside class="board-side"><h2>Today's roster</h2>${renderDayTimeline(timeline)}</aside>
+      <div class="board-main">${tasks}${reportBlock}</div>
+    </div>`;
+  }
+  return html`<div class="board">${tasks}${reportBlock}</div>`;
+}
+
+// ---- Browser wiring ---------------------------------------------------------
+const REPEAT = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month' };
+const assignedTo = (task, usersById) => task.assignType === 'shifts'
+  ? `${(task.shiftCodes || []).length === 1 ? 'Shift' : 'Shifts'} ${(task.shiftCodes || []).join(', ')}`
+  : (usersById[task.assigneeUser]?.displayName ?? 'someone');
+
+function taskSheet(task, ctx, onDelete) {
+  const canDelete = can(ctx.actor, 'content.edit', { ownerId: task.createdBy });
+  const sheet = openSheet(html`
+    <div class="sheet-body">
+      <h2>${task.title}</h2>
+      ${task.note ? html`<p class="sheet-note">${task.note}</p>` : ''}
+      <dl class="detail">
+        <dt>Assigned to</dt><dd>${assignedTo(task, ctx.usersById)}</dd>
+        <dt>Repeat</dt><dd>${REPEAT[task.repeat] ?? task.repeat}</dd>
+        <dt>Priority</dt><dd>×${task.priority}<span class="muted"> ${priorityHelp(task.priority)}</span></dd>
+      </dl>
+      <div class="sheet-actions" data-role="actions">
+        ${canDelete ? html`<button type="button" class="btn danger" data-action="delete-task">Delete task</button>` : ''}
+        <button type="button" class="btn" data-action="close" autofocus>Close</button>
+      </div>
+    </div>`);
+  delegate(sheet.el, 'click', {
+    close: () => sheet.close(),
+    'delete-task': (el) => {
+      el.closest('[data-role="actions"]').innerHTML = '<span class="muted">Delete this task?</span><button type="button" class="btn danger" data-action="delete-confirm">Delete</button><button type="button" class="btn" data-action="close">Cancel</button>';
+    },
+    'delete-confirm': async () => { sheet.close(); await onDelete(task); },
+  });
+}
+
+function confirmSheet(title, confirmLabel, onConfirm) {
+  const sheet = openSheet(html`
+    <div class="sheet-body"><h2>${title}</h2>
+      <div class="sheet-actions">
+        <button type="button" class="btn danger" data-action="confirm">${confirmLabel}</button>
+        <button type="button" class="btn" data-action="close" autofocus>Cancel</button>
+      </div></div>`);
+  delegate(sheet.el, 'click', {
+    close: () => sheet.close(),
+    confirm: async () => { sheet.close(); await onConfirm(); },
+  });
+}
+
+function editSheet(report, onSave) {
+  const sheet = openSheet(html`
+    <form class="sheet-body" data-action="save">
+      <h2>Edit report</h2>
+      <div class="field"><label for="report-text">Report</label><textarea id="report-text" name="text" rows="5" autofocus>${report.text}</textarea></div>
+      <p class="form-error" role="alert" data-role="error"></p>
+      <div class="sheet-actions">
+        <button type="submit" class="btn btn-primary">Save</button>
+        <button type="button" class="btn" data-action="close">Cancel</button>
+      </div>
+    </form>`);
+  delegate(sheet.el, 'click', { close: () => sheet.close() });
+  delegate(sheet.el, 'submit', {
+    save: async (form, ev) => {
+      ev.preventDefault();
+      try { await onSave(new FormData(form).get('text')); sheet.close(); }
+      catch (err) { form.querySelector('[data-role="error"]').textContent = err.message; }
+    },
+  });
+}
+
+// The wide-layout listener is registered once; it always calls the latest refresh.
+const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 900px)') : null;
+let refreshNow = () => {};
+let listening = false;
+function watchWide(refresh) {
+  refreshNow = refresh;
+  if (listening || !wideQuery) return;
+  listening = true;
+  wideQuery.addEventListener('change', () => refreshNow());
+}
+
+// What the last render showed, so handlers can look up tasks and reports.
+let latest = { items: [], reports: [], ctx: null };
+// Tick, untick and service undo share one shield: after any of them, a double tap cannot act on
+// the row that slides under the finger. Handlers are rebuilt on every paint, so it lives here.
+const listShield = createTapShield();
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+async function renderBoardView(ctx, params) {
+  const { store, session } = ctx;
+  watchWide(ctx.refresh);
+  const date = params?.iso && ISO.test(params.iso) && params.iso <= ctx.today ? params.iso : ctx.today;
+  const [{ reports }, { items }, users, periods] = await Promise.all([
+    store.listBoard(date), store.listBoard(ctx.today), store.listUsers(), store.listPeriods(),
+  ]);
+  const usersById = Object.fromEntries(users.map(u => [u.id, u]));
+  const vmCtx = {
+    actor: session, userId: session.id, myCode: codeOn(periods, session.rosterName, ctx.today),
+    today: ctx.today, date, usersById, nowOffset: ctx.nowOffset,
+  };
+  const wide = !!wideQuery?.matches;
+  const photoUrls = await boardPhotoUrls.urls(store, reports.flatMap(r => r.photos || []));
+  latest = { items, reports, ctx: vmCtx };
+  const timeline = wide ? dayTimelineVm(periods, users, ctx.today, ctx.nowOffset, session) : null;
+  return renderBoard({ items, reports, ctx: vmCtx, wide, timeline, photoUrls });
+}
+
+function boardHandlers(ctx) {
+  const { store } = ctx;
+  const attempt = async (fn) => {
+    try { await fn(); } catch (err) { toast(err.message || 'Something went wrong'); }
+  };
+  const findTask = occId => latest.items.find(i => i.occ.id === occId);
+  const goto = el => ctx.navigate(el.dataset.date === ctx.today ? '#/board' : `#/board/${el.dataset.date}`);
+  return {
+    click: {
+      'day-prev': goto,
+      'day-next': goto,
+      tick: el => listShield.run(() => attempt(async () => {
+        const occId = el.dataset.occ;
+        const title = findTask(occId)?.task.title ?? 'task';
+        await store.tick(occId);
+        toast(`Done: ${title}`, { actionLabel: 'Undo', onAction: () => attempt(() => store.untick(occId)) });
+      })),
+      untick: el => listShield.run(() => attempt(() => store.untick(el.dataset.occ))),
+      'service-undo': el => listShield.run(() => attempt(() => store.undoService(el.dataset.log))),
+      'photo-open': el => openPhotoViewer(el.src),
+      'task-open': (el) => {
+        const found = findTask(el.dataset.occ);
+        if (found) taskSheet(found.task, latest.ctx, task => attempt(() => store.deleteTask(task.id)));
+      },
+      'report-edit': (el) => {
+        const rep = latest.reports.find(r => r.id === el.dataset.id);
+        if (rep) editSheet(rep, text => store.updateReport(rep.id, { text }));
+      },
+      'report-delete': (el) => {
+        const id = el.dataset.id;
+        confirmSheet('Delete this report?', 'Delete', () => attempt(() => store.deleteReport(id)));
+      },
+    },
+  };
+}
+
+export const boardView = { title: 'Board', tab: 'board', render: renderBoardView, handlers: boardHandlers };

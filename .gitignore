@@ -1,0 +1,5 @@
+node_modules/
+# Runtime state of the local brainstorm server and the SDD scratch workspace
+.superpowers/brainstorm/.last-*
+.superpowers/brainstorm/*/state/
+.superpowers/sdd/
