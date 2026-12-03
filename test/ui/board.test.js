@@ -97,9 +97,10 @@ test('other day shows a dated heading and next day is disabled only today', () =
 test('reports show under their shift headers', () => {
   const ctx = { ...ctxFor(member), codeOf: name => ({ CUONG: 'C1', BINH: 'A' })[name] ?? null };
   const out = String(renderBoard({ ...vm([], [report('a', 'u-cuong'), report('b', 'u-binh')]), ctx }));
-  assert.ok(out.indexOf('Shift C') < out.indexOf('Shift A'));
+  // Shift A comes first, as the day runs; BINH (A) is under it, CUONG (C1) under Shift C.
+  assert.ok(out.indexOf('Shift A') < out.indexOf('Shift C'));
   assert.match(out, /class="report-group-h"><span class="code-pill" style="--code-bg:#76933C;--code-ink:#0F1720">C<\/span>/);
-  assert.ok(out.indexOf('Shift C') < out.indexOf('text a') && out.indexOf('text a') < out.indexOf('Shift A'));
+  assert.ok(out.indexOf('Shift A') < out.indexOf('text b') && out.indexOf('text b') < out.indexOf('Shift C') && out.indexOf('Shift C') < out.indexOf('text a'));
   // Headers name the main shift only, never the sub-shifts.
   assert.match(out, /<span>Shift C<\/span><\/h3>/);
   assert.doesNotMatch(out, /C1, C2|A1–A4/);
