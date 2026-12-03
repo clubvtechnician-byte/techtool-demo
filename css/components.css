@@ -8,7 +8,11 @@
   min-height: 100vh; min-height: 100dvh;
   max-width: var(--shell-max); margin: 0 auto;
 }
-.shell-main { flex: 1; padding: 12px var(--gutter) 24px; display: flex; flex-direction: column; gap: 12px; }
+/* The bottom padding keeps the floating add button (58px + 18px) clear of the last item. */
+.shell-main {
+  flex: 1; padding: 12px var(--gutter) calc(24px + 76px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 12px;
+}
 
 .banner {
   background: rgba(242, 177, 68, .12); color: var(--warn);
@@ -29,9 +33,28 @@
   padding: 4px 6px 4px 14px; font-size: 14px; font-weight: 600;
 }
 .chip[aria-expanded="true"] { border-color: var(--accent); }
+/* Notification bell, left of the name chip; the red count shows unread notifications. */
+.bell {
+  position: relative; margin-left: auto; width: 40px; height: 40px; flex: none; border-radius: 50%;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  display: flex; align-items: center; justify-content: center;
+}
+.bell-count {
+  position: absolute; top: -4px; right: -4px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px;
+  background: var(--danger); color: #FFFFFF; font-size: 11px; font-weight: 700; line-height: 19px; text-align: center;
+}
+.notes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.note-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.note {
+  width: 100%; text-align: left; display: grid; gap: 2px; padding: 10px 12px 10px 22px; position: relative;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 14px;
+}
+.note time { font-size: 12px; }
+.note.is-unread { color: var(--text); }
+.note.is-unread::before { content: ""; position: absolute; left: 9px; top: 16px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .badge {
   font-family: var(--font-display); font-weight: 700; font-size: 13px;
-  color: var(--accent-ink); background: var(--accent);
+  color: var(--code-ink, var(--accent-ink)); background: var(--code-bg, var(--accent));
   border-radius: 999px; padding: 2px 10px; min-width: 28px; text-align: center;
 }
 
@@ -50,42 +73,51 @@
 /* Accent-filled controls: an accent ring (drawn inset in sheets) would vanish on the fill,
    so they get a text-coloured ring just outside the control. */
 .btn.btn-primary:focus-visible,
-.dock-btn.dock-add:focus-visible,
+.fab:focus-visible,
 .tick.is-done:focus-visible,
 .seg-btn[aria-pressed="true"]:focus-visible,
 .chip-toggle[aria-pressed="true"]:focus-visible,
 .seg-btn[role="tab"][aria-selected="true"]:focus-visible,
 .roster-seg .seg-btn[aria-current="page"]:focus-visible,
 .strip-day.is-selected:focus-visible,
-.req-day[aria-pressed="true"]:focus-visible,
-.tl-bar.is-me:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.req-day[aria-pressed="true"]:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* My own roster bar already wears a white ring, so focus turns that ring amber instead of
+   drawing a second, same-looking outline on top of it. */
+.tl-bar.is-me:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--warn); }
+/* My own month cells: the ring sits inside the cell, light then dark, so it shows on any code colour
+   and is not painted over by the neighbouring cells. */
+.month-grid td[role="button"]:focus-visible { outline: 2px solid #FFFFFF; outline-offset: -4px; box-shadow: inset 0 0 0 2px var(--bg); }
 .menu .danger { color: var(--danger); }
 
-/* Tabs */
+/* Tabs: each as wide as its label, so "Maintenance" never overflows on a 360px phone. */
 .tabs { display: flex; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .tab {
-  flex: 1; text-align: center; padding: 11px 0 12px; font-size: 14px; color: var(--muted);
-  border-bottom: 2px solid transparent; margin-bottom: -1px;
+  flex: 1 1 auto; text-align: center; padding: 11px 6px 12px; font-size: 14px; color: var(--muted);
+  white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .tab[aria-current="page"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
 
-/* Dock */
-.dock {
-  position: sticky; bottom: 0; z-index: 10; display: flex; gap: 10px;
-  padding: 10px var(--gutter) calc(14px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line); background: var(--bg);
+/* Floating add button, kept inside the app column on wide screens.
+   Above page content, below the account menu (20), sheets (50) and toasts (60). */
+.fab {
+  position: fixed; z-index: 15;
+  right: max(var(--gutter), calc((100vw - var(--shell-max)) / 2 + var(--gutter)));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  width: 58px; height: 58px; border-radius: 50%; border: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 18px rgba(0, 0, 0, .5);
 }
-.dock-btn {
-  flex: 1 1 0; min-width: 0; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
-}
-.dock-add { background: var(--accent); color: var(--accent-ink); border: 1.5px solid var(--accent); }
-.dock-cal { border: 1.5px solid var(--line); background: var(--surface); color: var(--text); }
-.dock-cal[aria-current="page"] { border-color: var(--accent); color: var(--accent); }
 
 /* Cards, buttons, fields ------------------------------------------------ */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
 .card-title { font-weight: 600; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 .muted { color: var(--muted); }
+
+/* A shift or leave code in its Excel colour (js/ui/code-pill.js sets the two variables). */
+.code-pill {
+  display: inline-block; font-family: var(--font-display); font-weight: 700; font-size: 13px; line-height: 1.4;
+  padding: 1px 9px; border-radius: 999px; background: var(--code-bg); color: var(--code-ink); white-space: nowrap;
+}
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -220,6 +252,46 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 /* Reports */
 .reports-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .reports-head h2 { margin: 0; }
+/* Maintenance recheck: a machine asked to be redone, the review lines and buttons in its history. */
+.machine-row.is-again { border-color: var(--danger); }
+.again-tag { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--danger); }
+.again-note { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.recheck-filter { align-self: flex-start; margin-bottom: 8px; }
+.recheck-filter[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.review-line { margin: 4px 0 0; font-size: 13px; font-weight: 600; }
+.review-approve { color: var(--accent); }
+.review-again { color: var(--danger); }
+.review-box { margin-top: 8px; display: grid; gap: 6px; }
+.review-box textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 15px; }
+.badge-recheck { color: var(--accent); border-color: var(--accent); }
+
+/* Personal projects (Account and person pages). */
+.project-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.project { border-top: 1px solid var(--line); padding-top: 8px; }
+.project-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.project-title { overflow-wrap: anywhere; }
+.project.is-done .project-title { color: var(--muted); text-decoration: line-through; }
+.project-by { margin: 2px 0 0; font-size: 13px; }
+.badge-done { color: var(--accent); border-color: var(--accent); }
+
+/* Pinned announcements, above today's tasks. */
+.board-pinned { display: grid; gap: 10px; }
+.ann {
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--warn);
+  border-radius: var(--radius); padding: 12px 14px;
+}
+.ann-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 12px; }
+.ann-flag { color: var(--warn); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.ann-pin { color: var(--muted); }
+.ann-title { font-size: 17px; margin: 4px 0 6px; overflow-wrap: anywhere; }
+
+/* Reports grouped by the writer's main shift (C, B, A, Other). */
+.report-group + .report-group { margin-top: 14px; }
+.report-group-h {
+  display: flex; align-items: center; gap: 8px; margin: 4px 0 8px;
+  font-size: 14px; font-weight: 700; color: var(--muted);
+}
+.report-group-h::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .day-nav { display: flex; gap: 8px; }
 .btn-small { min-height: 36px; padding: 0 12px; font-size: 13px; }
 .btn:disabled { opacity: .4; cursor: default; }
@@ -255,20 +327,20 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 .tl-name { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; padding-right: 6px; }
 .tl-track { position: relative; height: 34px; }
 .tl-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--warn); z-index: 0; }
-/* Bars: on shift now = solid fill, upcoming = dashed outline, past = faded. My own bar is teal. */
+/* Bars wear their Excel colour. On shift now = full colour; upcoming, past and days off
+   = the colour faded into the card (computed in js/ui/code-pill.js, text colour picked again).
+   My own row: teal name and a white ring around the bar. */
 .tl-bar {
   position: absolute; top: 6px; bottom: 6px; z-index: 1; border-radius: 6px; min-width: 0;
   display: flex; align-items: center; justify-content: center; overflow: hidden;
   font-family: var(--font-display); font-weight: 700; font-size: 12px;
-  border: 1.5px solid transparent; background: #3A4E62; color: var(--text);
+  background: var(--code-bg); color: var(--code-ink);
 }
-.tl-bar.is-past { background: rgba(131, 150, 168, .2); color: var(--muted); }
-.tl-bar.is-now { background: #3A4E62; color: var(--text); }
-.tl-bar.is-next { background: transparent; border: 1.5px dashed #5B7085; color: var(--muted); }
-.tl-bar.is-me { background: var(--accent); color: var(--accent-ink); }
-.tl-bar.is-me.is-past { background: rgba(34, 205, 180, .25); color: var(--text); }
-.tl-bar.is-me.is-next { background: rgba(34, 205, 180, .08); border-color: var(--accent); color: var(--accent); }
-.tl-off, .tl-empty { margin-top: 8px; font-size: 13px; }
+.tl-bar.is-me { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #FFFFFF; }
+/* Names are links in plain text colour; only my own name is teal, so it marks my row. */
+.tl-name a, .month-grid .nm a { color: var(--text); }
+.tl-name.is-me, .tl-name.is-me a { color: var(--accent); }
+.tl-empty { margin-top: 8px; font-size: 13px; }
 
 /* Add menu, report and task forms */
 .btn-big { min-height: 56px; font-size: 17px; }
@@ -285,6 +357,53 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 .chip-toggle { font-family: var(--font-display); min-width: 52px; }
 .seg-btn[aria-pressed="true"], .chip-toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Shift-code chips: a dot of the code's Excel colour; picked, the whole chip takes the colour. */
+.chip-code { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.chip-code::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--code-bg); flex: none; }
+.chip-code[aria-pressed="true"] { background: var(--code-bg); border-color: var(--code-bg); color: var(--code-ink); }
+.chip-code[aria-pressed="true"]::before { display: none; }
+
+/* @ suggestions under the task name (and the report text). */
+.mention-list { list-style: none; margin: 6px 0 0; padding: 4px; display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); max-height: 220px; overflow-y: auto; }
+.mention-pick { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; }
+.mention-pick:hover, .mention-pick:focus-visible { background: var(--surface); }
+.mention { color: var(--accent); font-weight: 700; }
+
+/* Add task "When": On a day on the left; Every and For a period on the right, each with a tick box.
+   The mode in use has an accent border; the others are faded until tapped. */
+.when { display: grid; grid-template-columns: minmax(128px, 40%) 1px minmax(0, 1fr); gap: 10px; align-items: stretch; }
+.when-vline { background: var(--line); }
+.when-hline { height: 1px; background: var(--line); }
+.when-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.when-mode { position: relative; border-radius: 12px; padding: 6px; border: 1.5px solid transparent; cursor: pointer; min-width: 0; }
+.when-mode.is-on { border-color: var(--accent); background: rgba(34, 205, 180, .06); }
+.when-mode.is-off { opacity: .4; }
+.when-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 30px 6px 2px; min-height: 22px; display: flex; align-items: center; }
+.when-tick {
+  position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 6px; padding: 0;
+  border: 2px solid var(--muted); background: var(--bg); color: var(--accent-ink); display: flex; align-items: center; justify-content: center;
+}
+.when-tick svg { visibility: hidden; }
+.when-tick[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.when-tick[aria-checked="true"] svg { visibility: visible; }
+.when-step-row {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; align-items: center; min-height: 44px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px;
+}
+.when-step-row:last-of-type { margin-bottom: 0; }
+.when-step { height: 44px; background: none; border: 0; color: var(--accent); font-size: 13px; padding: 0; }
+.when-step:disabled { color: var(--line); }
+.when-label {
+  min-width: 0; text-align: center; font-family: var(--font-display); font-weight: 700; font-size: 14px; white-space: nowrap;
+  background: none; border: 0; color: var(--text); padding: 0;
+}
+.when-days { display: flex; flex-wrap: wrap; gap: 5px; }
+.when-weekday { width: 44px; height: 36px; border-radius: 9px; border: 1.5px solid var(--line); background: var(--surface); color: var(--text); font-weight: 600; font-size: 13px; padding: 0; }
+.when-weekday[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.when-range { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.when-range .when-label { min-height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
+.when-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; color-scheme: dark; }
+.when-summary { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 14px; }
 .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .inline select { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; font-size: 16px; min-height: 44px; }
 .fieldset-select, .sheet fieldset > select { margin-top: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0 12px; font-size: 16px; min-height: 44px; }
@@ -321,20 +440,23 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 .month-grid .nm { text-align: left; min-width: 76px; font-weight: 600; }
 .month-grid .nm.sticky { position: sticky; left: 0; z-index: 1; background: var(--surface-2); border-right: 1px solid var(--line); }
 .month-grid td.c { font-family: var(--font-display); font-weight: 600; position: relative; }
-.month-grid td.leave { color: var(--muted); font-weight: 500; }
-.month-grid th.today, .month-grid td.today { background: rgba(34, 205, 180, .16); }
-/* My own row is teal; its leave cells stay paler than its shifts. */
-.month-grid tr.mine td { color: var(--accent); background: rgba(34, 205, 180, .08); cursor: pointer; }
-.month-grid tr.mine td.leave { color: rgba(34, 205, 180, .6); }
-.month-grid tr.mine td.today { background: rgba(34, 205, 180, .26); }
+/* Every cell with a code wears its Excel colour, shifts and leave alike. */
+.month-grid td.c[style] { background: var(--code-bg); color: var(--code-ink); }
+.month-grid th.today { background: rgba(34, 205, 180, .16); }
+.month-grid td.today { box-shadow: inset 2px 0 var(--accent), inset -2px 0 var(--accent); }
+/* My own row: the name is teal and its cells open my request sheet. */
+.month-grid tr.mine td { cursor: pointer; }
 .month-grid tr.mine .nm.sticky { color: var(--accent); background: linear-gradient(rgba(34, 205, 180, .12), rgba(34, 205, 180, .12)), var(--surface-2); }
 .month-grid tr.mine .nm a { color: var(--accent); }
-.month-grid td.pending::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.month-grid td.pending::after {
+  content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--warn); border: 1.5px solid var(--bg);
+}
 .back-link { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; font-weight: 600; }
 .person-status { margin: 6px 0 12px; font-weight: 600; }
 .person-call { display: flex; align-items: center; justify-content: center; text-decoration: none; }
 .person-week { list-style: none; margin: 8px 0 0; padding: 0; }
-.person-week li { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+.person-week li { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .person-week b { font-family: var(--font-display); }
 
 /* Requests */

@@ -21,6 +21,18 @@ const make = (extra = {}) => createDemoStore({
 });
 const as = async (name, store = make()) => { await store.login(name, 'demo'); return store; };
 
+// The team helps each other: anyone may tick any task, even one given to a single person.
+test('anyone can tick a task given to someone else', async () => {
+  const store = await as('binh');
+  const t = await store.createTask({ title: 'Swap headset', assignType: 'person', assigneeUser: 'u-cuong' });
+  await store.login('dung', 'demo');
+  const occ = (await store.listBoard(TODAY)).items.find(x => x.task.id === t.id).occ;
+  await store.tick(occ.id);
+  const board = await store.listBoard(TODAY);
+  assert.equal(board.items.find(x => x.occ.id === occ.id)?.occ.status ?? 'done', 'done');
+  assert.equal(board.reports.find(r => r.occId === occ.id).authorName, 'DUNG');
+});
+
 test('double tick is serialized; untick restores the task', async () => {
   const store = await as('cuong');
   const { items } = await store.listBoard(TODAY);
@@ -109,10 +121,235 @@ test('reports: validation, ownership and photos', async () => {
   assert.equal(await store.photoUrl(rep.photos[0]), null);
 });
 
+test('a task for a person notifies that person only', async () => {
+  const store = await as('binh');
+  await store.createTask({ title: 'Swap headset', assignType: 'person', assigneeUser: 'u-cuong' });
+  assert.equal(await store.unreadCount(), 0);
+  await store.login('cuong', 'demo');
+  assert.equal(await store.unreadCount(), 1);
+  const [note] = await store.listNotifications();
+  assert.match(note.text, /^BINH gave you a task: Swap headset/);
+  assert.equal(note.kind, 'task_assigned');
+  assert.equal(note.readAt, null);
+});
+
+test('mark one and all notifications as read', async () => {
+  const store = await as('binh');
+  await store.createTask({ title: 'One', assignType: 'person', assigneeUser: 'u-cuong' });
+  await store.createTask({ title: 'Two', assignType: 'person', assigneeUser: 'u-cuong' });
+  await store.login('cuong', 'demo');
+  const [first] = await store.listNotifications();
+  await store.markNotificationRead(first.id);
+  assert.equal(await store.unreadCount(), 1);
+  await store.markAllNotificationsRead();
+  assert.equal(await store.unreadCount(), 0);
+});
+
+test('old saved state without notifications still works', async () => {
+  const mem = memStorage();
+  const store = await as('cuong', make({ storage: safeStorage(mem) }));
+  const raw = JSON.parse(mem.getItem('techtool.demo.v1'));
+  delete raw.notifications;
+  mem.setItem('techtool.demo.v1', JSON.stringify(raw));
+  assert.deepEqual(await store.listNotifications(), []);
+  assert.equal(await store.unreadCount(), 0);
+});
+
+const doneBy = async (store, name) => {
+  await store.login(name, 'demo');
+  const [{ machine }] = await store.listMachines();
+  return { machine, log: await store.logService(machine.id, { note: 'Cleaned fans' }) };
+};
+
+test('a manager gives a project: public, and the person is told', async () => {
+  const store = await as('binh');
+  const p = await store.createProject({ ownerId: 'u-cuong', title: 'Label all cables' });
+  assert.deepEqual([p.visibility, p.status, p.createdBy, p.owner], ['public', 'active', 'u-binh', 'u-cuong']);
+  await store.login('cuong', 'demo');
+  assert.equal((await store.listNotifications())[0].text, 'BINH gave you a project: Label all cables');
+  await store.login('dung', 'demo');
+  assert.equal((await store.listProjects('u-cuong')).length, 1);
+  await assert.rejects(store.createProject({ ownerId: 'u-cuong', title: 'Not mine to give' }), /Not allowed/);
+});
+
+test('a self-made project starts private and only the owner and managers see it', async () => {
+  const store = await as('cuong');
+  const p = await store.createProject({ ownerId: 'u-cuong', title: 'Learn the new router' });
+  assert.equal(p.visibility, 'private');
+  await assert.rejects(store.createProject({ ownerId: 'u-cuong', title: ' ' }), /Give it a name\./);
+  await store.login('dung', 'demo');
+  assert.deepEqual(await store.listProjects('u-cuong'), []);
+  await store.login('binh', 'demo');
+  assert.equal((await store.listProjects('u-cuong'))[0].id, p.id);
+  assert.ok(!JSON.stringify(await store.listBoard(TODAY)).includes('Learn the new router'), 'projects never reach the board');
+});
+
+test('the owner marks done and changes visibility, but cannot edit or delete a manager\'s project', async () => {
+  const store = await as('binh');
+  const p = await store.createProject({ ownerId: 'u-cuong', title: 'Label all cables' });
+  await store.login('cuong', 'demo');
+  assert.equal((await store.setProjectStatus(p.id, 'done')).status, 'done');
+  assert.equal((await store.setProjectVisibility(p.id, 'private')).visibility, 'private');
+  await assert.rejects(store.updateProject(p.id, { title: 'x' }), /Not allowed/);
+  await assert.rejects(store.deleteProject(p.id), /Not allowed/);
+  await store.login('binh', 'demo');
+  await store.deleteProject(p.id);
+  assert.deepEqual(await store.listProjects('u-cuong'), []);
+});
+
+test('a Done notifies the people who may recheck it, not the doer', async () => {
+  const store = make();
+  await store.login('binh', 'demo');
+  await store.setCanRecheck('u-dung', true);
+  const { machine } = await doneBy(store, 'cuong');
+  const doneNotes = async name => { await store.login(name, 'demo'); return (await store.listNotifications()).filter(n => n.kind === 'maintenance_done'); };
+  const [forBinh] = await doneNotes('binh');
+  assert.equal(forBinh.text, `CUONG done machine #${machine.number}. Please check it.`);
+  assert.equal((await doneNotes('an')).length, 1);
+  assert.equal((await doneNotes('dung')).length, 1);
+  assert.equal((await doneNotes('cuong')).length, 0);
+  assert.equal((await doneNotes('giang')).length, 0);
+});
+
+test('board maintenance lines carry their machine number and the review of their lot', async () => {
+  const store = make();
+  const { machine, log } = await doneBy(store, 'cuong');
+  await store.login('binh', 'demo');
+  await store.reviewService(log.id, { result: 'approve' });
+  const line = (await store.listBoard(TODAY)).reports.find(r => r.logId === log.id);
+  assert.equal(line.machineNumber, machine.number);
+  assert.deepEqual([line.review.result, line.review.byName], ['approve', 'BINH']);
+});
+
+test('again needs a comment and notifies the doer', async () => {
+  const store = make();
+  const { machine, log } = await doneBy(store, 'cuong');
+  await store.login('binh', 'demo');
+  await assert.rejects(store.reviewService(log.id, { result: 'again', comment: ' ' }), /Say what needs redoing\./);
+  await store.reviewService(log.id, { result: 'again', comment: 'Fan still loud' });
+  const row = (await store.listMachines()).find(r => r.machine.id === machine.id);
+  assert.deepEqual([row.again.byName, row.again.reviewerName, row.again.comment], ['CUONG', 'BINH', 'Fan still loud']);
+  await store.login('cuong', 'demo');
+  const note = (await store.listNotifications()).find(n => n.kind === 'maintenance_again');
+  assert.match(note.text, new RegExp(`^BINH asked you to redo machine #${machine.number}: Fan still loud`));
+});
+
+test('a recheck after the window is refused', async () => {
+  let t = NOW;
+  const store = make({ now: () => t });
+  const { log } = await doneBy(store, 'cuong');
+  await store.login('binh', 'demo');
+  t = new Date('2026-11-22T17:00:00Z'); // club midnight ending the third calendar day
+  await assert.rejects(store.reviewService(log.id, { result: 'approve' }), /Not allowed/);
+});
+
+test('any rechecker can change another\'s result', async () => {
+  const store = make();
+  const { log } = await doneBy(store, 'cuong');
+  await store.login('binh', 'demo');
+  await store.reviewService(log.id, { result: 'approve' });
+  await store.login('an', 'demo');
+  const changed = await store.reviewService(log.id, { result: 'again', comment: 'Dust left' });
+  assert.deepEqual([changed.review.result, changed.review.byName], ['again', 'AN']);
+});
+
+test('a rechecked lot cannot be undone by its member', async () => {
+  const store = make();
+  const { log } = await doneBy(store, 'cuong');
+  await store.login('binh', 'demo');
+  await store.reviewService(log.id, { result: 'approve' });
+  await store.login('cuong', 'demo');
+  await assert.rejects(store.undoService(log.id), /Not allowed/);
+  await store.login('binh', 'demo');
+  await store.undoService(log.id);
+});
+
+test('setCanRecheck lets a member recheck, and lists what is left to check', async () => {
+  const store = make();
+  const { log } = await doneBy(store, 'cuong');
+  await store.login('dung', 'demo');
+  await assert.rejects(store.reviewService(log.id, { result: 'approve' }), /Not allowed/);
+  assert.deepEqual(await store.listToRecheck(), []);
+  await assert.rejects(store.setCanRecheck('u-giang', true), /Not allowed/);
+  await store.login('binh', 'demo');
+  await store.setCanRecheck('u-dung', true);
+  await store.login('dung', 'demo');
+  assert.ok((await store.listToRecheck()).some(x => x.log.id === log.id));
+  await store.reviewService(log.id, { result: 'approve' });
+  assert.ok(!(await store.listToRecheck()).some(x => x.log.id === log.id));
+});
+
+// Seed roster today: AN A, BINH A1, CUONG A3, DUNG A4, MINH A2, GIANG B, KHANH C, PHUC C1, QUAN C2, LAM OFF.
+test('a report mention notifies the person and the main shift, not the writer', async () => {
+  const store = await as('cuong');
+  const rep = await store.createReport({ text: '@A please check fan #12, @lam too' });
+  assert.deepEqual(rep.mentions, { shifts: ['A'], userIds: ['u-lam'] });
+  const unread = async name => { await store.login(name, 'demo'); return store.unreadCount(); };
+  assert.equal(await unread('binh'), 1);
+  assert.equal(await unread('minh'), 1);
+  assert.equal(await unread('lam'), 1);
+  assert.equal(await unread('giang'), 0);
+  assert.equal(await unread('cuong'), 0);
+  await store.login('lam', 'demo');
+  assert.match((await store.listNotifications())[0].text, /^CUONG mentioned you: @A please check fan #12/);
+});
+
+test('editing a report only notifies newly mentioned people', async () => {
+  const store = await as('cuong');
+  const rep = await store.createReport({ text: 'Fan noise @lam' });
+  await store.updateReport(rep.id, { text: 'Fan noise @lam and @giang' });
+  await store.login('lam', 'demo');
+  assert.equal(await store.unreadCount(), 1);
+  await store.login('giang', 'demo');
+  assert.equal(await store.unreadCount(), 1);
+});
+
+test('an announcement reaches everyone else and is pinned', async () => {
+  const store = await as('binh');
+  const a = await store.createAnnouncement({ title: 'New mice arrive Friday', text: 'Store them in cabinet 2', pinDays: 3 });
+  assert.equal(a.pinnedUntil, '2026-11-22T17:00:00.000Z');
+  assert.equal((await store.listPinnedAnnouncements())[0].id, a.id);
+  assert.equal(await store.unreadCount(), 0);
+  await store.login('cuong', 'demo');
+  assert.equal(await store.unreadCount(), 1);
+  assert.equal((await store.listNotifications())[0].text, 'BINH: New mice arrive Friday');
+  assert.equal((await store.getAnnouncement(a.id)).title, 'New mice arrive Friday');
+  await assert.rejects(store.createAnnouncement({ title: '  ', pinDays: 0 }), /Give it a title\./);
+});
+
+test('only the author or a manager can unpin', async () => {
+  const store = await as('cuong');
+  const a = await store.createAnnouncement({ title: 'Mine', pinDays: 7 });
+  await store.login('dung', 'demo');
+  await assert.rejects(store.unpinAnnouncement(a.id), /Not allowed/);
+  await store.login('binh', 'demo');
+  await store.unpinAnnouncement(a.id);
+  assert.deepEqual(await store.listPinnedAnnouncements(), []);
+  assert.ok(await store.getAnnouncement(a.id), 'still readable after unpinning');
+});
+
+test('old saved state without announcements still works', async () => {
+  const mem = memStorage();
+  const store = await as('cuong', make({ storage: safeStorage(mem) }));
+  const raw = JSON.parse(mem.getItem('techtool.demo.v1'));
+  delete raw.announcements;
+  mem.setItem('techtool.demo.v1', JSON.stringify(raw));
+  assert.deepEqual(await store.listPinnedAnnouncements(), []);
+  assert.equal(await store.getAnnouncement('nope'), null);
+});
+
+test('a period task shows from its first day, due on its last', async () => {
+  const store = await as('cuong');
+  const t = await store.createTask({ title: 'Clean all headsets', assignType: 'person', assigneeUser: 'u-cuong', repeat: 'period', startDate: TODAY, endDate: '2026-11-26' });
+  const item = (await store.listBoard(TODAY)).items.find(x => x.task.id === t.id);
+  assert.ok(item, 'period task missing from the board');
+  assert.equal(item.occ.dueDate, '2026-11-26');
+});
+
 test('tasks: create, materialise and delete', async () => {
   const store = await as('cuong');
   const t = await store.createTask({ title: 'Wipe screens', assignType: 'person', assigneeUser: 'u-cuong' });
-  assert.equal(t.priority, 2);
+  assert.equal(t.priority, 1);
   assert.ok((await store.listBoard(TODAY)).items.some(x => x.task.id === t.id));
   await store.deleteTask(t.id);
   assert.ok(!(await store.listBoard(TODAY)).items.some(x => x.task.id === t.id));

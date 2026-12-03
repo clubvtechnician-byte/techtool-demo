@@ -26,6 +26,19 @@ const report = (id, author, kind = 'note', extra = {}) => ({
 const vm = (items, reports = [], actor = member, extra = {}) => ({ items, reports, ctx: ctxFor(actor), wide: false, timeline: null, photoUrls: {}, ...extra });
 const count = (s, re) => (s.match(re) || []).length;
 
+test('mentions in a report are highlighted and the rest is escaped', () => {
+  const out = String(renderBoard(vm([], [report('m', 'u-cuong', 'note', { text: '@A <b>x</b> @BINH and @zz' })])));
+  assert.match(out, /<span class="code-pill" style="--code-bg:#60497A;--code-ink:#FFFFFF">A<\/span> &lt;b&gt;x&lt;\/b&gt; <b class="mention">@BINH<\/b> and @zz/);
+});
+
+test('pinned announcements sit above today\'s tasks', () => {
+  const pinned = [{ id: 'a1', author: 'u-binh', authorName: 'BINH', title: 'Mice Friday', text: '', photos: [], createdAt: '2026-11-23T03:00:00Z', pinnedUntil: '2026-11-25T17:00:00.000Z' }];
+  const out = String(renderBoard(vm([], [], member, { pinned })));
+  assert.ok(out.indexOf('class="board-pinned"') >= 0 && out.indexOf('class="board-pinned"') < out.indexOf("Today's tasks"));
+  assert.match(out, /Mice Friday/);
+  assert.doesNotMatch(String(renderBoard(vm([]))), /board-pinned/);
+});
+
 test('board orders overdue first, shows heat, flame, escaping and headings', () => {
   const out = String(renderBoard(vm([mine, xss, late3])));
   assert.ok(out.indexOf('Backup server') < out.indexOf('Check cameras'));
@@ -64,6 +77,14 @@ test('done line shows untick only for the doer, and service line undo for the ow
   assert.match(out, /<b>CUONG<\/b> Done: Check cameras, <time>10:30<\/time>/);
 });
 
+test('a maintenance line says who did it and who checked it', () => {
+  const svc = (id, review) => report(id, 'u-binh', 'service', { logId: `l-${id}`, machineNumber: 12, text: 'BINH serviced machine #12', review });
+  const line = r => String(renderBoard(vm([], [r])));
+  assert.match(line(svc('a', null)), /Machine #12 done by <b>BINH<\/b>, <time>10:30<\/time>/);
+  assert.match(line(svc('b', { result: 'approve', byName: 'AN' })), /Machine #12 done by <b>BINH<\/b> · checked by <b>AN<\/b>, <time>/);
+  assert.match(line(svc('c', { result: 'again', byName: 'AN' })), /Machine #12 done by <b>BINH<\/b> · redo asked by <b>AN<\/b>, <time>/);
+});
+
 test('other day shows a dated heading and next day is disabled only today', () => {
   const past = vm([], [], member, { ctx: { ...ctxFor(member), date: '2026-11-19' } });
   const out = String(renderBoard(past));
@@ -73,27 +94,72 @@ test('other day shows a dated heading and next day is disabled only today', () =
   assert.doesNotMatch(out, /data-action="day-next"[^>]*disabled/);
 });
 
+test('reports show under their shift headers', () => {
+  const ctx = { ...ctxFor(member), codeOf: name => ({ CUONG: 'C1', BINH: 'A' })[name] ?? null };
+  const out = String(renderBoard({ ...vm([], [report('a', 'u-cuong'), report('b', 'u-binh')]), ctx }));
+  assert.ok(out.indexOf('Shift C') < out.indexOf('Shift A'));
+  assert.match(out, /class="report-group-h"><span class="code-pill" style="--code-bg:#76933C;--code-ink:#0F1720">C<\/span>/);
+  assert.ok(out.indexOf('Shift C') < out.indexOf('text a') && out.indexOf('text a') < out.indexOf('Shift A'));
+  // Headers name the main shift only, never the sub-shifts.
+  assert.match(out, /<span>Shift C<\/span><\/h3>/);
+  assert.doesNotMatch(out, /C1, C2|A1–A4/);
+});
+
+test('without a roster every report sits under Other', () => {
+  const out = String(renderBoard(vm([], [report('a', 'u-cuong')])));
+  assert.match(out, /class="report-group-h"><span>Other<\/span>/);
+  assert.match(out, /text a/);
+});
+
+test('a task for a shift shows the code in its colour', () => {
+  const forShift = item(task('t9', 'Wipe screens', { assignType: 'shifts', shiftCodes: ['A'] }), TODAY);
+  const out = String(renderBoard(vm([forShift])));
+  assert.match(out, /class="task-tag"><span class="code-pill" style="--code-bg:#60497A;--code-ink:#FFFFFF">A<\/span>/);
+});
+
+// A day off as the timeline draws it: a full-width bar with the leave code.
+const offRow = { name: 'AN', userId: null, code: 'OFF', kind: 'off', state: 'off', isMe: false, leftPct: 0, widthPct: 100, range: null };
+
 test('wide layout includes the timeline column', () => {
-  const timeline = { rows: [], offPeople: ['AN'], nowPct: 10 };
+  const timeline = { rows: [offRow], nowPct: 10 };
   const out = String(renderBoard(vm([], [], member, { wide: true, timeline })));
   assert.match(out, /class="board board-wide"/);
-  assert.match(out, /Off: AN/);
+  assert.match(out, /is-off/);
 });
 
 test('timeline renders bars, now line, off list and links', () => {
-  const sc = { code: 'A', start: 360, end: 840 };
+  const shift = { code: 'A', kind: 'shift', leftPct: 0, widthPct: 33.33, range: '06:00–14:00' };
   const out = String(renderDayTimeline({
     rows: [
-      { name: 'CUONG', userId: 'u-cuong', code: 'A', sc, state: 'now', isMe: true },
-      { name: 'ZED', userId: null, code: 'A', sc, state: 'past', isMe: false },
+      { ...shift, name: 'CUONG', userId: 'u-cuong', state: 'now', isMe: true },
+      { ...shift, name: 'ZED', userId: null, state: 'past', isMe: false },
+      offRow,
     ],
-    offPeople: ['AN', 'BINH'], nowPct: 25,
+    nowPct: 25,
   }));
-  assert.match(out, /style="left:0%;width:33.33%"/);
-  assert.match(out, /tl-bar is-now is-me/);
+  assert.match(out, /class="tl-bar is-now is-me" style="left:0%;width:33.33%;--code-bg:#60497A;--code-ink:#FFFFFF"/);
+  // Bars not on shift now are faded in JS (40% colour over the card), so old browsers without color-mix still draw them.
+  assert.match(out, /class="tl-bar is-off" style="left:0%;width:100%;--code-bg:#737A1A;--code-ink:#FFFFFF"/);
+  assert.match(out, /class="tl-bar is-past" style="left:0%;width:33.33%;--code-bg:#34314B;--code-ink:#FFFFFF"/);
+  assert.match(out, /tl-name is-me/);
   assert.match(out, /href="#\/person\/u-cuong"/);
   assert.match(out, /left:25%/);
-  assert.match(out, /Off: AN, BINH/);
+  assert.doesNotMatch(out, /Off: /);
+});
+
+test('blank codes get no row, unknown codes get a full-day row', () => {
+  const periods = [{
+    id: 'p', startDate: TODAY, endDate: TODAY, uploadedAt: 'x',
+    shiftCodes: [{ code: 'A', start: 360, end: 840 }],
+    people: [{ name: 'AN', codes: { [TODAY]: 'A' } }, { name: 'DUNG', codes: {} }, { name: 'GIANG', codes: { [TODAY]: 'XYZ' } }],
+  }];
+  const vmOut = dayTimelineVm(periods, Object.values(users), TODAY, 300, users['u-cuong']);
+  assert.ok(!vmOut.rows.some(r => r.name === 'DUNG'));
+  const giang = vmOut.rows.find(r => r.name === 'GIANG');
+  assert.equal(giang.kind, 'off');
+  assert.equal(giang.code, 'XYZ');
+  // The unknown-code grey, faded like every bar that is not on shift now.
+  assert.match(String(renderDayTimeline(vmOut)), /--code-bg:#324150/);
 });
 
 test('dayTimelineVm builds rows from periods', () => {
@@ -103,8 +169,10 @@ test('dayTimelineVm builds rows from periods', () => {
     people: [{ name: 'CUONG', codes: { [TODAY]: 'B' } }, { name: 'AN', codes: { [TODAY]: 'A' } }, { name: 'BINH', codes: { [TODAY]: 'OFF' } }],
   }];
   const vmOut = dayTimelineVm(periods, Object.values(users), TODAY, 300, users['u-cuong']);
-  assert.deepEqual(vmOut.rows.map(r => [r.name, r.state, r.isMe, r.userId]), [['AN', 'now', false, null], ['CUONG', 'next', true, 'u-cuong']]);
-  assert.deepEqual(vmOut.offPeople, ['BINH']);
+  assert.deepEqual(vmOut.rows.map(r => [r.name, r.kind, r.state, r.isMe]),
+    [['AN', 'shift', 'now', false], ['CUONG', 'shift', 'next', true], ['BINH', 'off', 'off', false]]);
+  assert.equal(vmOut.rows[1].userId, 'u-cuong');
+  assert.equal(vmOut.offPeople, undefined);
   assert.equal(vmOut.nowPct, 20.83);
 });
 

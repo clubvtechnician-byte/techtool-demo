@@ -1,8 +1,12 @@
 // Board: today's tasks (with overdue heat), then reports. Wide screens add the day timeline.
 import { html, raw, delegate } from '../dom.js';
-import { openSheet, toast } from '../sheet.js';
+import { openSheet, toast, confirmSheet } from '../sheet.js';
 import { can } from '../../core/permissions.js';
-import { boardOrder, taskTag, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
+import { boardOrder, taskTagParts, taskMainShifts, repeatSentence, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
+import { codePill } from '../code-pill.js';
+import { groupReports } from '../../core/report-groups.js';
+import { exactMention } from '../../core/mentions.js';
+import { renderAnnouncementCard, handleAnnouncementAction } from './announcement.js';
 import { codeOn } from '../../core/roster-merge.js';
 import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
 import { createPhotoUrlCache } from '../photo-urls.js';
@@ -41,10 +45,12 @@ function titleWithFlame(title, id) {
   return html`${parts[0]}<span class="nowrap">${parts[1]}${flame(id)}</span>`;
 }
 
-function renderTask({ task, occ }, ctx) {
+// One open task with its tick button; the Account page's to-do uses it too.
+export function renderTask({ task, occ }, ctx) {
   const scale = textScale(task.priority, overdueDays(occ.dueDate, ctx.today));
   const heat = heatLevel(scale);
-  const tag = taskTag(task, { userId: ctx.userId, usersById: ctx.usersById, today: ctx.today, occ });
+  const { codes, text } = taskTagParts(task, { userId: ctx.userId, usersById: ctx.usersById, today: ctx.today, occ });
+  const tag = codes.length ? html`${codes.map(codePill)}${text ? ` ${text}` : ''}` : text;
   return html`
     <li class="task" data-heat="${heat}" style="--scale:${scale}">
       <button type="button" class="tick" data-action="tick" data-occ="${occ.id}" aria-label="Mark done: ${task.title}"></button>
@@ -64,6 +70,23 @@ function renderCheckedLine(r, canUndo, action, dataAttr, body) {
   </li>`;
 }
 
+// Report text with its @mentions highlighted: @A as a coloured shift pill, @NAME in bold teal.
+// Unknown @words stay plain; everything is escaped.
+export function renderMentionText(text, users) {
+  const parts = [];
+  let last = 0;
+  for (const m of String(text).matchAll(/(^|\s)@([\p{L}\p{N}_]+)/gu)) {
+    const known = exactMention(m[2], users);
+    if (!known) continue;
+    const at = m.index + m[1].length;
+    parts.push(text.slice(last, at));
+    parts.push(known.kind === 'shift' ? codePill(known.code) : html`<b class="mention">@${known.rosterName}</b>`);
+    last = at + 1 + m[2].length;
+  }
+  parts.push(text.slice(last));
+  return html`${parts}`;
+}
+
 function renderReport(r, ctx, photoUrls) {
   const time = clock(r.createdAt);
   if (r.kind === 'task_done') {
@@ -71,13 +94,17 @@ function renderReport(r, ctx, photoUrls) {
       html`<b>${r.authorName}</b> Done: ${r.text}, <time>${time}</time>`);
   }
   if (r.kind === 'service') {
-    return renderCheckedLine(r, can(ctx.actor, 'content.edit', { ownerId: r.author }), 'service-undo', 'data-log',
-      html`${r.text}, <time>${time}</time>`);
+    // "Machine #12 done by LAM · checked by BINH" (or "· redo asked by BINH" after an Again).
+    const checked = r.review?.result === 'approve' ? html` · checked by <b>${r.review.byName}</b>`
+      : r.review?.result === 'again' ? html` · redo asked by <b>${r.review.byName}</b>` : '';
+    const what = r.machineNumber ? html`Machine #${r.machineNumber} done by <b>${r.authorName}</b>${checked}` : r.text;
+    const canUndo = can(ctx.actor, 'content.edit', { ownerId: r.author }) && (!r.review || ctx.actor?.role === 'manager' || ctx.actor?.role === 'admin');
+    return renderCheckedLine(r, canUndo, 'service-undo', 'data-log', html`${what}, <time>${time}</time>`);
   }
   const own = can(ctx.actor, 'content.edit', { ownerId: r.author });
   return html`<li class="report report-note">
     <div class="report-head"><b>${r.authorName}</b> <time>${time}</time></div>
-    ${r.text ? html`<p class="report-body">${r.text}</p>` : ''}
+    ${r.text ? html`<p class="report-body">${renderMentionText(r.text, Object.values(ctx.usersById ?? {}))}</p>` : ''}
     ${(r.photos || []).length ? html`<div class="report-photos">${r.photos.map(key => photoUrls[key]
       ? html`<img src="${photoUrls[key]}" alt="Report photo" data-action="photo-open" data-key="${key}" data-report="${r.id}">` : '')}</div>` : ''}
     ${own ? html`<div class="report-actions">
@@ -87,9 +114,13 @@ function renderReport(r, ctx, photoUrls) {
   </li>`;
 }
 
-// vm: { items: { task, occ }[], reports, ctx, wide, timeline?, photoUrls? }
-export function renderBoard({ items, reports, ctx, wide, timeline = null, photoUrls = {} }) {
+// vm: { items: { task, occ }[], reports, ctx, wide, timeline?, photoUrls?, pinned? (announcements) }
+export function renderBoard({ items, reports, ctx, wide, timeline = null, photoUrls = {}, pinned = [] }) {
   const isToday = ctx.date === ctx.today;
+  const now = ctx.nowIso ?? new Date().toISOString();
+  const pinnedBlock = pinned.length ? html`<section class="board-pinned" aria-label="Pinned announcements">
+    ${pinned.map(a => renderAnnouncementCard(a, { canManage: can(ctx.actor, 'content.edit', { ownerId: a.author }), now, photoUrls }))}
+  </section>` : '';
   const ordered = boardOrder(items, { userId: ctx.userId, myCode: ctx.myCode, today: ctx.today });
   const tasks = html`
     <section class="board-tasks" aria-labelledby="board-tasks-h">
@@ -108,23 +139,28 @@ export function renderBoard({ items, reports, ctx, wide, timeline = null, photoU
         </div>
       </div>
       ${reports.length
-        ? html`<ul class="report-list">${reports.map(r => renderReport(r, ctx, photoUrls))}</ul>`
+        ? groupReports(reports, ctx.codeOf ?? (() => null)).map(g => html`
+          <section class="report-group">
+            <h3 class="report-group-h">${g.key === 'other' ? '' : codePill(g.key)}<span>${g.label}</span></h3>
+            <ul class="report-list">${g.reports.map(r => renderReport(r, ctx, photoUrls))}</ul>
+          </section>`)
         : html`<p class="muted board-empty">No reports yet</p>`}
     </section>`;
   if (wide && timeline) {
     return html`<div class="board board-wide">
       <aside class="board-side"><h2>Today's roster</h2>${renderDayTimeline(timeline)}</aside>
-      <div class="board-main">${tasks}${reportBlock}</div>
+      <div class="board-main">${pinnedBlock}${tasks}${reportBlock}</div>
     </div>`;
   }
-  return html`<div class="board">${tasks}${reportBlock}</div>`;
+  return html`<div class="board">${pinnedBlock}${tasks}${reportBlock}</div>`;
 }
 
 // ---- Browser wiring ---------------------------------------------------------
-const REPEAT = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month' };
-const assignedTo = (task, usersById) => task.assignType === 'shifts'
-  ? `${(task.shiftCodes || []).length === 1 ? 'Shift' : 'Shifts'} ${(task.shiftCodes || []).join(', ')}`
-  : (usersById[task.assigneeUser]?.displayName ?? 'someone');
+const assignedTo = (task, usersById) => {
+  if (task.assignType !== 'shifts') return usersById[task.assigneeUser]?.displayName ?? 'someone';
+  const mains = taskMainShifts(task);
+  return `${mains.length === 1 ? 'Shift' : 'Shifts'} ${mains.join(', ')}`;
+};
 
 function taskSheet(task, ctx, onDelete) {
   const canDelete = can(ctx.actor, 'content.edit', { ownerId: task.createdBy });
@@ -134,7 +170,7 @@ function taskSheet(task, ctx, onDelete) {
       ${task.note ? html`<p class="sheet-note">${task.note}</p>` : ''}
       <dl class="detail">
         <dt>Assigned to</dt><dd>${assignedTo(task, ctx.usersById)}</dd>
-        <dt>Repeat</dt><dd>${REPEAT[task.repeat] ?? task.repeat}</dd>
+        <dt>Repeat</dt><dd>${repeatSentence(task)}</dd>
         <dt>Priority</dt><dd>×${task.priority}<span class="muted"> ${priorityHelp(task.priority)}</span></dd>
       </dl>
       <div class="sheet-actions" data-role="actions">
@@ -148,19 +184,6 @@ function taskSheet(task, ctx, onDelete) {
       el.closest('[data-role="actions"]').innerHTML = '<span class="muted">Delete this task?</span><button type="button" class="btn danger" data-action="delete-confirm">Delete</button><button type="button" class="btn" data-action="close">Cancel</button>';
     },
     'delete-confirm': async () => { sheet.close(); await onDelete(task); },
-  });
-}
-
-function confirmSheet(title, confirmLabel, onConfirm) {
-  const sheet = openSheet(html`
-    <div class="sheet-body"><h2>${title}</h2>
-      <div class="sheet-actions">
-        <button type="button" class="btn danger" data-action="confirm">${confirmLabel}</button>
-        <button type="button" class="btn" data-action="close" autofocus>Cancel</button>
-      </div></div>`);
-  delegate(sheet.el, 'click', {
-    close: () => sheet.close(),
-    confirm: async () => { sheet.close(); await onConfirm(); },
   });
 }
 
@@ -214,12 +237,15 @@ async function renderBoardView(ctx, params) {
   const vmCtx = {
     actor: session, userId: session.id, myCode: codeOn(periods, session.rosterName, ctx.today),
     today: ctx.today, date, usersById, nowOffset: ctx.nowOffset,
+    // Each report sits under its writer's shift on the viewed day.
+    codeOf: name => codeOn(periods, name, date),
   };
   const wide = !!wideQuery?.matches;
-  const photoUrls = await boardPhotoUrls.urls(store, reports.flatMap(r => r.photos || []));
+  const pinned = await store.listPinnedAnnouncements();
+  const photoUrls = await boardPhotoUrls.urls(store, [...reports, ...pinned].flatMap(r => r.photos || []));
   latest = { items, reports, ctx: vmCtx };
   const timeline = wide ? dayTimelineVm(periods, users, ctx.today, ctx.nowOffset, session) : null;
-  return renderBoard({ items, reports, ctx: vmCtx, wide, timeline, photoUrls });
+  return renderBoard({ items, reports, ctx: vmCtx, wide, timeline, photoUrls, pinned });
 }
 
 function boardHandlers(ctx) {
@@ -254,6 +280,9 @@ function boardHandlers(ctx) {
         const id = el.dataset.id;
         confirmSheet('Delete this report?', 'Delete', () => attempt(() => store.deleteReport(id)));
       },
+      'ann-unpin': el => handleAnnouncementAction(ctx, 'ann-unpin', el.dataset.id),
+      'ann-edit': el => handleAnnouncementAction(ctx, 'ann-edit', el.dataset.id),
+      'ann-delete': el => handleAnnouncementAction(ctx, 'ann-delete', el.dataset.id),
     },
   };
 }

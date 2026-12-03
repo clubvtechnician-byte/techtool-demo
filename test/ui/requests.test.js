@@ -19,6 +19,8 @@ test('sheet: change tab disables the current code and labels the send button', (
   const s = String(renderRequestSheet({ date: '2026-11-23', currentCode: 'B', tab: 'change', selectedCode: 'A1', selectedDays: ['2026-11-23'], calendarDays }));
   assert.match(s, /Send request: B → A1/);
   assert.match(s, /data-code="B"[^>]*disabled/);
+  assert.match(s, /class="chip-toggle chip-code"[^>]*data-code="A1"[^>]*style="--code-bg:#31869B;/);
+  assert.match(s, /now <span class="code-pill"[^>]*>B<\/span>/);
   assert.match(s, /role="tab"[^>]*aria-selected="true"[^>]*>Change shift/);
 });
 
@@ -60,14 +62,14 @@ test('requests screen: pending filter shows Approve/Reject, rows are described',
   assert.doesNotMatch(r, /update the Excel roster/);
   assert.match(r, /Mr Cuong/);
   assert.match(r, /Shift change/);
-  assert.match(r, /Mon 23 Nov: B → A1/);
+  assert.match(r, /Mon 23 Nov: <span class="code-pill"[^>]*>B<\/span> → <span class="code-pill"[^>]*>A1<\/span>/);
   assert.match(r, /Dentist &lt;b&gt;/);
   assert.equal((r.match(/aria-pressed="true"/g) || []).length, 1);
 });
 
 test('requests screen: all filter lists decided rows without buttons; day off line', () => {
   const r = String(renderRequests({ list: [approvedReq], filter: 'all' }));
-  assert.match(r, /AL · Sat 21 Nov, Sun 22 Nov, Tue 24 Nov/);
+  assert.match(r, /<span class="code-pill"[^>]*>AL<\/span> · Sat 21 Nov, Sun 22 Nov, Tue 24 Nov/);
   assert.match(r, /Day off/);
   assert.match(r, /update the Excel roster/);
   assert.doesNotMatch(r, /data-action="decide"/);

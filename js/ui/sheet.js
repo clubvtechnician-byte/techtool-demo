@@ -4,6 +4,21 @@ import { createTapShield } from './tap-shield.js';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+// "Delete this …?" with a red confirm button; nothing happens unless it is tapped.
+export function confirmSheet(title, confirmLabel, onConfirm) {
+  const sheet = openSheet(html`
+    <div class="sheet-body"><h2>${title}</h2>
+      <div class="sheet-actions">
+        <button type="button" class="btn danger" data-action="confirm">${confirmLabel}</button>
+        <button type="button" class="btn" data-action="close" autofocus>Cancel</button>
+      </div></div>`);
+  sheet.el.addEventListener('click', async (ev) => {
+    const action = ev.target instanceof Element ? ev.target.closest('[data-action]')?.dataset.action : null;
+    if (action === 'close') sheet.close();
+    if (action === 'confirm') { sheet.close(); await onConfirm(); }
+  });
+}
+
 export function openSheet(content, { onClose } = {}) {
   const opener = document.activeElement;
   const backdrop = document.createElement('div');

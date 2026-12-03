@@ -1,50 +1,51 @@
-// Day timeline: one bar per working person across the 06:00 -> 06:00 duty day.
+// Day timeline: one row per person on the roster that day, across the 06:00 -> 06:00 duty day.
+// Working shifts are bars at their hours; a day off (or a code without hours) fills the day.
 // Used by the Board (wide layout) and Roster Day.
 import { html } from '../dom.js';
+import { codeStyle, softCodeStyle } from '../code-pill.js';
 import { dayRoster, shiftCodesOn } from '../../core/roster-merge.js';
 import { findShift, isLeave, barGeometry, shiftState, dutyWindow, fmtRange } from '../../core/shifts.js';
 
 const DAY = 1440;
 const AXIS = ['06', '12', '18', '00', '06'];
+// Share of its colour a bar keeps when it is not on shift now (upcoming, past, day off).
+const DIM = 0.4;
 
-// Rows for people on a working shift, sorted by start; everyone else goes to offPeople.
+// rows: shifts sorted by start then name, then days off by name. Blank cells get no row.
 export function dayTimelineVm(periods, users, today, nowOffset, me) {
   const codes = shiftCodesOn(periods, today);
-  const rows = [];
-  const offPeople = [];
+  const shifts = [];
+  const offs = [];
   for (const { name, code } of dayRoster(periods, today)) {
-    const sc = code && !isLeave(code) ? findShift(codes, code) : null;
-    if (!sc) { offPeople.push(name); continue; }
-    const user = users.find(u => u.rosterName === name);
-    rows.push({
-      name, userId: user?.id ?? null, code, sc,
-      state: shiftState(sc, nowOffset),
-      isMe: !!me && me.rosterName === name,
-    });
+    if (!code || !String(code).trim()) continue;
+    const userId = users.find(u => u.rosterName === name)?.id ?? null;
+    const isMe = !!me && me.rosterName === name;
+    const sc = isLeave(code) ? null : findShift(codes, code);
+    if (sc) {
+      shifts.push({ name, userId, code, kind: 'shift', state: shiftState(sc, nowOffset), isMe, ...barGeometry(sc), range: fmtRange(sc), from: dutyWindow(sc).from });
+    } else {
+      offs.push({ name, userId, code, kind: 'off', state: 'off', isMe, leftPct: 0, widthPct: 100, range: null });
+    }
   }
-  rows.sort((a, b) => dutyWindow(a.sc).from - dutyWindow(b.sc).from || a.name.localeCompare(b.name));
-  return { rows, offPeople, nowPct: Math.round((nowOffset / DAY) * 10000) / 100 };
+  shifts.sort((a, b) => a.from - b.from || a.name.localeCompare(b.name));
+  offs.sort((a, b) => a.name.localeCompare(b.name));
+  const rows = [...shifts.map(({ from, ...row }) => row), ...offs];
+  return { rows, nowPct: Math.round((nowOffset / DAY) * 10000) / 100 };
 }
 
-const BAR_STATE = { past: 'is-past', now: 'is-now', next: 'is-next' };
-
-// date (optional): makes my own bar tappable (data-action="request-open").
-export function renderDayTimeline({ rows, offPeople, nowPct, date = null }) {
+// date (optional): makes my own bar, shift or day off, tappable (data-action="request-open").
+export function renderDayTimeline({ rows, nowPct, date = null }) {
   return html`
     <div class="timeline">
       <div class="tl-axis" aria-hidden="true"><span></span><div>${AXIS.map((h, i) => html`<i style="left:${i * 25}%">${h}</i>`)}</div></div>
-      ${rows.length === 0 ? html`<p class="muted tl-empty">Nobody on shift today</p>` : ''}
-      ${rows.map(r => {
-        const { leftPct, widthPct } = barGeometry(r.sc);
-        return html`
+      ${rows.some(r => r.kind === 'shift') ? '' : html`<p class="muted tl-empty">Nobody on shift today</p>`}
+      ${rows.map(r => html`
           <div class="tl-row">
-            <span class="tl-name">${r.userId ? html`<a href="#/person/${r.userId}">${r.name}</a>` : r.name}</span>
+            <span class="tl-name${r.isMe ? ' is-me' : ''}">${r.userId ? html`<a href="#/person/${r.userId}">${r.name}</a>` : r.name}</span>
             <div class="tl-track">
               ${nowPct === null ? '' : html`<i class="tl-now" style="left:${nowPct}%"></i>`}
-              <span class="tl-bar ${BAR_STATE[r.state]}${r.isMe ? ' is-me' : ''}" style="left:${leftPct}%;width:${widthPct}%" title="${fmtRange(r.sc)}"${r.isMe && date ? html` data-action="request-open" data-date="${date}" role="button" tabindex="0"` : ''}>${r.code}</span>
+              <span class="tl-bar is-${r.state}${r.isMe ? ' is-me' : ''}" style="left:${r.leftPct}%;width:${r.widthPct}%;${r.state === 'now' ? codeStyle(r.code) : softCodeStyle(r.code, DIM)}"${r.range ? html` title="${r.range}"` : ''}${r.isMe && date ? html` data-action="request-open" data-date="${date}" role="button" tabindex="0"` : ''}>${r.code}</span>
             </div>
-          </div>`;
-      })}
-      ${offPeople.length ? html`<p class="tl-off muted">Off: ${offPeople.join(', ')}</p>` : ''}
+          </div>`)}
     </div>`;
 }

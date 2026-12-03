@@ -1,6 +1,7 @@
 // Request sheet: ask to change one day's shift, or for leave over several days.
 // The app never edits the roster; the manager fixes the Excel file and uploads it again.
 import { html, mount, delegate } from '../dom.js';
+import { codePill, codeStyle } from '../code-pill.js';
 import { openSheet, toast } from '../sheet.js';
 import { WORK_CODE_ORDER, REQUESTABLE_LEAVE } from '../../core/shifts.js';
 import { validateRequest, sendLabel } from '../../core/requests.js';
@@ -78,13 +79,13 @@ export function renderRequestSheet(vm) {
   const codes = change ? WORK_CODE_ORDER : REQUESTABLE_LEAVE;
   return html`
     <form class="sheet-body" data-action="send" novalidate>
-      <h2>${fmtDay(vm.date)}${vm.currentCode ? html` <span class="muted">now ${vm.currentCode}</span>` : ''}</h2>
+      <h2>${fmtDay(vm.date)}${vm.currentCode ? html` <span class="muted">now ${codePill(vm.currentCode)}</span>` : ''}</h2>
       <div class="seg" role="tablist" aria-label="Request type">
         <button type="button" class="seg-btn" role="tab" data-action="tab" data-value="change" aria-selected="${pressed(change)}">Change shift</button>
         <button type="button" class="seg-btn" role="tab" data-action="tab" data-value="dayoff" aria-selected="${pressed(!change)}">Day off</button>
       </div>
       <fieldset class="field"><legend>${change ? 'New shift' : 'Leave type'}</legend>
-        <div class="chips">${codes.map(c => html`<button type="button" class="chip-toggle" data-action="code" data-code="${c}" aria-pressed="${pressed(vm.selectedCode === c)}"${change && c === vm.currentCode ? html` disabled` : ''}>${c}</button>`)}</div>
+        <div class="chips">${codes.map(c => html`<button type="button" class="chip-toggle chip-code" data-action="code" data-code="${c}" aria-pressed="${pressed(vm.selectedCode === c)}" style="${codeStyle(c)}"${change && c === vm.currentCode ? html` disabled` : ''}>${c}</button>`)}</div>
       </fieldset>
       ${change ? '' : html`<fieldset class="field"><legend>Days</legend>${renderCalendar(vm)}</fieldset>`}
       <div class="field"><label for="req-reason">Reason (optional)</label><textarea id="req-reason" name="reason" rows="2">${vm.reason ?? ''}</textarea></div>

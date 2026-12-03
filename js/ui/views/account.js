@@ -3,6 +3,13 @@ import { html } from '../dom.js';
 import { openSheet, toast } from '../sheet.js';
 import { codeOn, shiftCodesOn } from '../../core/roster-merge.js';
 import { findShift, fmtRange, isLeave } from '../../core/shifts.js';
+import { myTodo } from '../../core/tasks.js';
+import { renderTask } from './board.js';
+import { renderProjects, projectHandlers } from './projects.js';
+import { createTapShield } from '../tap-shield.js';
+
+// A tick repaints the list, so a double tap must not tick the row that moves up.
+const todoShield = createTapShield();
 
 // "A4 07:00–15:00", "Off (AL)" or "—" for the person's code on a day.
 export function todayShiftText(periods, rosterName, iso) {
@@ -13,10 +20,17 @@ export function todayShiftText(periods, rosterName, iso) {
   return sc ? `${code} ${fmtRange(sc)}` : code;
 }
 
-// vm: { user, shift, demo? }
-export function renderAccount({ user, shift, demo = true }) {
+// vm: { user, shift, demo?, todo?: { items, ctx } (my tasks only, see myTodo), projects? (mine) }
+export function renderAccount({ user, shift, demo = true, todo = null, projects = null }) {
   return html`<section class="account">
     <h1>Account</h1>
+    ${todo ? html`<section class="card account-card account-todo">
+      <h2>To-do list</h2>
+      ${todo.items.length
+        ? html`<ul class="task-list">${todo.items.map(i => renderTask(i, todo.ctx))}</ul>`
+        : html`<p class="muted">Nothing for you today</p>`}
+    </section>` : ''}
+    ${projects ? renderProjects({ title: 'Personal projects', projects, actor: user, canCreate: true }) : ''}
     <form class="card account-card" data-action="profile-save" novalidate>
       <h2>Profile</h2>
       <div class="field"><label for="acc-name">Display name</label>
@@ -90,15 +104,31 @@ function confirmReset(ctx) {
 }
 
 async function render(ctx) {
-  const periods = await ctx.store.listPeriods();
+  const [periods, board, users] = await Promise.all([ctx.store.listPeriods(), ctx.store.listBoard(ctx.today), ctx.store.listUsers()]);
   const user = ctx.session;
-  return renderAccount({ user, shift: todayShiftText(periods, user.rosterName, ctx.today) });
+  const myCode = codeOn(periods, user.rosterName, ctx.today);
+  const todoCtx = {
+    actor: user, userId: user.id, myCode, today: ctx.today, date: ctx.today,
+    usersById: Object.fromEntries(users.map(u => [u.id, u])),
+  };
+  const todo = { items: myTodo(board.items, todoCtx), ctx: todoCtx };
+  const projects = await ctx.store.listProjects(user.id);
+  return renderAccount({ user, shift: todayShiftText(periods, user.rosterName, ctx.today), todo, projects });
 }
 
 function handlers(ctx) {
   return {
     click: {
+      ...projectHandlers(ctx, { ownerId: ctx.session.id }),
       async logout() { await ctx.store.logout(); ctx.navigate('#/login'); },
+      // Ticking from the to-do works like the Board: the Done line still appears in reports.
+      tick: el => todoShield.run(async () => {
+        const occId = el.dataset.occ;
+        try {
+          await ctx.store.tick(occId);
+          toast('Done', { actionLabel: 'Undo', onAction: () => ctx.store.untick(occId).catch(err => toast(err.message)) });
+        } catch (err) { toast(err.message || 'Something went wrong'); }
+      }),
       'demo-reset': () => confirmReset(ctx),
     },
     submit: {

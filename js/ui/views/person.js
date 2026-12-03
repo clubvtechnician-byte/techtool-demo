@@ -1,15 +1,19 @@
 // Person page: today's status, a Call link, and the next seven days.
 import { html } from '../dom.js';
+import { codePill } from '../code-pill.js';
 import { codeOn, shiftCodesOn } from '../../core/roster-merge.js';
 import { findShift, isLeave, fmtRange } from '../../core/shifts.js';
 import { addDays, fmtDay } from '../../core/dates.js';
+import { can } from '../../core/permissions.js';
+import { renderProjects, projectHandlers } from './projects.js';
 
+// { code, text }: the code is shown as a coloured pill next to the text.
 function statusOn(periods, rosterName, iso) {
   const code = codeOn(periods, rosterName, iso);
-  if (!code) return 'No shift today';
-  if (isLeave(code)) return `Off today (${code})`;
+  if (!code) return { code: null, text: 'No shift today' };
+  if (isLeave(code)) return { code, text: 'Off today' };
   const sc = findShift(shiftCodesOn(periods, iso), code);
-  return sc ? `On shift ${code}, ${fmtRange(sc)}` : 'No shift today';
+  return sc ? { code, text: `On shift, ${fmtRange(sc)}` } : { code: null, text: 'No shift today' };
 }
 
 // user may be null when the id is unknown.
@@ -45,24 +49,41 @@ export function renderPerson(vm) {
       ${BACK}
       <section class="card">
         <h1>${user.displayName}</h1>
-        <p class="person-status">${vm.status}</p>
+        <p class="person-status">${vm.status.code ? codePill(vm.status.code) : ''} ${vm.status.text}</p>
         ${dial
           ? html`<a class="btn btn-primary btn-big person-call" href="tel:${dial}">Call ${user.phone}</a>`
           : html`<p class="muted">No phone number yet</p>`}
       </section>
+      ${vm.projects ? renderProjects({ title: 'Projects', projects: vm.projects, actor: vm.actor, canCreate: !!vm.canCreate }) : ''}
       <section class="card">
         <h2>Next 7 days</h2>
         <ul class="person-week">
-          ${vm.week.map(d => html`<li><span>${d.label}</span><b>${d.code ?? '—'}</b></li>`)}
+          ${vm.week.map(d => html`<li><span>${d.label}</span>${d.code ? codePill(d.code) : html`<b>—</b>`}</li>`)}
         </ul>
       </section>
     </div>`;
 }
 
+// The person this page shows, for the project buttons' handlers.
+let shown = null;
+
 async function renderPersonView(ctx, params) {
   const users = await ctx.store.listUsers();
   const user = users.find(u => u.id === params.userId) ?? null;
-  return renderPerson(personVm(await ctx.store.listPeriods(), user, ctx.today));
+  shown = user;
+  const vm = personVm(await ctx.store.listPeriods(), user, ctx.today);
+  if (!user) return renderPerson(vm);
+  // Their projects I may see; a manager (or the person themselves) can add one here.
+  const projects = await ctx.store.listProjects(user.id);
+  const canCreate = can(ctx.session, 'project.create', { ownerId: user.id });
+  return renderPerson({ ...vm, projects, actor: ctx.session, canCreate });
 }
 
-export const personView = { title: 'Person', tab: 'roster', render: renderPersonView };
+function handlers(ctx) {
+  const forShown = name => (el) => projectHandlers(ctx, { ownerId: shown?.id, forName: shown?.rosterName ?? '' })[name](el);
+  return {
+    click: Object.fromEntries(['project-new', 'project-edit', 'project-status', 'project-visibility', 'project-delete'].map(n => [n, forShown(n)])),
+  };
+}
+
+export const personView = { title: 'Person', tab: 'roster', render: renderPersonView, handlers };

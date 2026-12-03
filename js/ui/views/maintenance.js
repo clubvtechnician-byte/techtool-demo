@@ -1,7 +1,8 @@
-// Maintenance: the club's numbered machines. Whoever is free services one and taps "Serviced".
+// Maintenance: the club's numbered machines. Whoever is free services one and taps "Done".
 import { html, mount, delegate } from '../dom.js';
 import { openSheet, toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
+import { recheckOptions } from '../../core/recheck.js';
 import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
 import { renderPhotoPicker, bindPhotoPicker, revokePhotos, compressPhotos } from '../photo-picker.js';
 import { createPhotoUrlCache } from '../photo-urls.js';
@@ -18,8 +19,10 @@ const stamp = (iso) => { const w = wallClock(iso); return `${fmtDay(w.date)}, ${
 
 // Never serviced first, then the oldest service first; ties by machine number.
 // `today` is part of the agreed signature; the order does not depend on it.
+// Machines asked to be redone (Again) come before everything else.
 export function sortMachines(rows, today) {
   return [...rows].sort((a, b) => {
+    if (!a.again !== !b.again) return a.again ? -1 : 1;
     if (!a.last !== !b.last) return a.last ? 1 : -1;
     if (a.last && a.last.at !== b.last.at) return a.last.at < b.last.at ? -1 : 1;
     return a.machine.number - b.machine.number;
@@ -28,13 +31,14 @@ export function sortMachines(rows, today) {
 
 const matches = (row, query) => String(row.machine.number).includes(String(query).trim());
 
-function renderRow({ machine, last }) {
-  return html`<li class="machine-row">
+function renderRow({ machine, last, again }) {
+  return html`<li class="machine-row${again ? ' is-again' : ''}">
     <div class="machine-info">
       <button type="button" class="machine-num" data-action="machine-history" data-id="${machine.id}" aria-label="History of machine ${machine.number}">#${machine.number}</button>
       <span class="machine-status muted">${last ? html`Serviced ${stamp(last.at)} by ${last.byName}` : 'Never serviced'}</span>
+      ${again ? html`<span class="again-tag">Again · ${again.byName}</span><span class="again-note">${again.reviewerName}: ${again.comment}</span>` : ''}
     </div>
-    <button type="button" class="btn btn-small" data-action="service-open" data-id="${machine.id}">Serviced</button>
+    <button type="button" class="btn btn-small" data-action="service-open" data-id="${machine.id}">Done</button>
   </li>`;
 }
 
@@ -46,13 +50,16 @@ export function renderMachineList({ rows, query = '', today }) {
     : html`<p class="muted board-empty">No machine matches</p>`;
 }
 
-// vm: { rows, query, today, canManage }
-export function renderMaintenance({ rows, query = '', today, canManage }) {
+// vm: { rows, query, today, canManage, toRecheck? (null when I may not recheck), recheckOnly? }
+export function renderMaintenance({ rows, query = '', today, canManage, toRecheck = null, recheckOnly = false }) {
+  const wanted = new Set((toRecheck || []).map(x => x.machine.id));
+  const shown = toRecheck && recheckOnly ? rows.filter(r => wanted.has(r.machine.id)) : rows;
   return html`<section class="maint">
     <h1>Maintenance</h1>
+    ${toRecheck ? html`<button type="button" class="btn btn-small recheck-filter" data-action="recheck-filter" aria-pressed="${recheckOnly ? 'true' : 'false'}">To recheck (${toRecheck.length})</button>` : ''}
     <div class="field"><label for="machine-search">Search by number</label>
       <input id="machine-search" type="search" inputmode="numeric" name="q" value="${query}" autocomplete="off" data-action="search"></div>
-    <div data-role="machine-list">${renderMachineList({ rows, query, today })}</div>
+    <div data-role="machine-list">${renderMachineList({ rows: shown, query, today })}</div>
     ${canManage ? html`<form class="machine-add" data-action="machine-add" novalidate>
       <h2>Add machine</h2>
       <div class="machine-add-row">
@@ -91,6 +98,14 @@ export function renderMachineHistory({ number, logs, photoUrls = {}, canManage, 
         ${log.note ? html`<p class="report-body">${log.note}</p>` : ''}
         ${(log.photos || []).some(k => photoUrls[k]) ? html`<div class="report-photos">${log.photos.map(k => photoUrls[k]
           ? html`<img src="${photoUrls[k]}" alt="Service photo" data-action="photo-open" data-key="${k}">` : '')}</div>` : ''}
+        ${log.review ? html`<p class="review-line review-${log.review.result}">${log.review.result === 'approve' ? 'Approved' : 'Again'} by ${log.review.byName}${log.review.comment ? html`: ${log.review.comment}` : ''}</p>` : ''}
+        ${log.options?.approve || log.options?.again ? html`<div class="review-box">
+          <textarea name="review-comment" data-log="${log.id}" rows="2" aria-label="Recheck comment" placeholder="Comment (needed for Again)"></textarea>
+          <div class="report-actions">
+            ${log.options.approve ? html`<button type="button" class="btn btn-small" data-action="review" data-result="approve" data-log="${log.id}">Approve</button>` : ''}
+            ${log.options.again ? html`<button type="button" class="btn btn-small danger" data-action="review" data-result="again" data-log="${log.id}">Again</button>` : ''}
+          </div>
+        </div>` : ''}
         ${log.canUndo ? html`<div class="report-actions"><button type="button" class="link-btn danger" data-action="history-undo" data-log="${log.id}">Undo</button></div>` : ''}
       </li>`;
     })}</ul>` : html`<p class="muted">No service logged yet</p>`}
@@ -163,7 +178,15 @@ async function openHistorySheet(ctx, machine) {
   async function load() {
     const logs = await store.machineHistory(machine.id);
     state.photoUrls = await photoCache.urls(store, logs.flatMap(l => l.photos || []));
-    state.logs = logs.map(l => ({ ...l, canUndo: can(session, 'content.edit', { ownerId: l.by }) }));
+    const nowIso = new Date().toISOString();
+    const latestId = logs.reduce((a, b) => (!a || b.at > a.at ? b : a), null)?.id;
+    const lead = session.role === 'manager' || session.role === 'admin';
+    state.logs = logs.map(l => ({
+      ...l,
+      // A rechecked Done can only be taken back by a manager or the admin.
+      canUndo: can(session, 'content.edit', { ownerId: l.by }) && (!l.review || lead),
+      options: recheckOptions(session, l, { nowIso, isLatest: l.id === latestId }),
+    }));
     paint();
   }
   paint();
@@ -173,6 +196,13 @@ async function openHistorySheet(ctx, machine) {
     close: () => sheet.close(),
     'photo-open': el => openPhotoViewer(el.src),
     'history-undo': el => historyShield.run(() => attempt(async () => { await store.undoService(el.dataset.log); await load(); toast('Service undone'); })),
+    review: el => historyShield.run(() => attempt(async () => {
+      const id = el.dataset.log;
+      const comment = body.querySelector(`textarea[name="review-comment"][data-log="${id}"]`)?.value ?? '';
+      await store.reviewService(id, { result: el.dataset.result, comment });
+      await load();
+      toast(el.dataset.result === 'approve' ? 'Approved' : 'Asked to redo');
+    })),
     'remove-open': () => { state.confirming = true; paint(); },
     'remove-cancel': () => { state.confirming = false; paint(); },
     'remove-confirm': () => attempt(async () => {
@@ -185,14 +215,22 @@ async function openHistorySheet(ctx, machine) {
 }
 
 // What the last render showed, so handlers can look machines up and re-filter.
-let latest = { rows: [], today: '' };
+let latest = { rows: [], today: '', toRecheck: null };
 let query = '';
 let searchSeq = 0;
+let recheckOnly = false;
+
+const mayRecheck = s => s.role === 'manager' || s.role === 'admin' || s.canRecheck === true;
+// The rows the list shows: all, or only machines with a Done left to recheck.
+const visibleRows = () => (latest.toRecheck && recheckOnly
+  ? latest.rows.filter(r => latest.toRecheck.some(x => x.machine.id === r.machine.id))
+  : latest.rows);
 
 async function renderView(ctx) {
   const rows = await ctx.store.listMachines();
-  latest = { rows, today: ctx.today };
-  return renderMaintenance({ rows, query, today: ctx.today, canManage: can(ctx.session, 'machines.manage') });
+  const toRecheck = mayRecheck(ctx.session) ? await ctx.store.listToRecheck() : null;
+  latest = { rows, today: ctx.today, toRecheck };
+  return renderMaintenance({ rows, query, today: ctx.today, canManage: can(ctx.session, 'machines.manage'), toRecheck, recheckOnly });
 }
 
 function handlers(ctx) {
@@ -201,6 +239,7 @@ function handlers(ctx) {
     click: {
       'service-open': (el) => { const m = findMachine(el.dataset.id); if (m) openServiceSheet(ctx, m); },
       'machine-history': (el) => { const m = findMachine(el.dataset.id); if (m) openHistorySheet(ctx, m); },
+      'recheck-filter': () => { recheckOnly = !recheckOnly; ctx.refresh(); },
     },
     // Typing repaints only the list, so the field keeps its caret and focus.
     input: {
@@ -209,9 +248,9 @@ function handlers(ctx) {
         const seq = ++searchSeq;
         const rows = await ctx.store.listMachines();
         if (seq !== searchSeq) return;
-        latest = { rows, today: ctx.today };
+        latest = { ...latest, rows, today: ctx.today };
         const list = document.querySelector('[data-role="machine-list"]');
-        if (list) mount(list, renderMachineList({ rows, query, today: ctx.today }));
+        if (list) mount(list, renderMachineList({ rows: visibleRows(), query, today: ctx.today }));
       },
     },
     submit: {

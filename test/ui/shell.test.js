@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderTopBar, renderTabs, renderDock, renderCrash } from '../../js/ui/views/shell.js';
+import { renderTopBar, renderTabs, renderFab, renderCrash } from '../../js/ui/views/shell.js';
 
 test('top bar escapes the display name', () => {
   assert.match(String(renderTopBar({ displayName: 'Mr <b>An</b>', todayCode: 'A3', menuOpen: false, canAdmin: false })), /Mr &lt;b&gt;An&lt;\/b&gt;/);
@@ -38,10 +38,33 @@ test('tabs mark the active one', () => {
   assert.equal((out.match(/aria-current/g) || []).length, 1);
 });
 
-test('dock buttons have aria-labels', () => {
-  const out = String(renderDock('board'));
-  assert.match(out, /aria-label="Add"/);
-  assert.match(out, /aria-label="Roster"/);
+test('the add button floats and keeps the add action', () => {
+  const out = String(renderFab());
+  assert.match(out, /<button type="button" class="fab" data-action="add" aria-label="Add">/);
+  assert.doesNotMatch(out, /Roster/);
+});
+
+test('tabs put Roster second and mark it on roster screens', () => {
+  const out = String(renderTabs('roster'));
+  assert.ok(out.indexOf('Board') < out.indexOf('Roster'));
+  assert.ok(out.indexOf('Roster') < out.indexOf('Maintenance'));
+  assert.ok(out.indexOf('Maintenance') < out.indexOf('Tech tools'));
+  assert.match(out, /href="#\/roster\/day"[^>]*aria-current="page"/);
+  assert.equal((out.match(/aria-current/g) || []).length, 1);
+});
+
+test('bell shows the unread count', () => {
+  const bar = unread => String(renderTopBar({ displayName: 'Mr An', todayCode: 'B', menuOpen: false, canAdmin: false, unread }));
+  assert.match(bar(3), /<button type="button" class="bell" data-action="bell-open" aria-label="Notifications, 3 unread">/);
+  assert.match(bar(3), /class="bell-count">3</);
+  assert.match(bar(12), /class="bell-count">9\+</);
+  assert.doesNotMatch(bar(0), /bell-count/);
+  assert.match(bar(0), /aria-label="Notifications"/);
+});
+
+test('top bar colours today\'s code', () => {
+  const out = String(renderTopBar({ displayName: 'Mr An', todayCode: 'B', menuOpen: false, canAdmin: false }));
+  assert.match(out, /class="badge" style="--code-bg:#632523;--code-ink:#FFFFFF"[^>]*>B</);
 });
 
 test('crash screen says something went wrong and offers a demo reset', () => {

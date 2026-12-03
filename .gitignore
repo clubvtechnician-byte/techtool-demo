@@ -3,3 +3,6 @@ node_modules/
 .superpowers/brainstorm/.last-*
 .superpowers/brainstorm/*/state/
 .superpowers/sdd/
+
+# Claude Code worktrees live inside the repo folder
+.claude/worktrees/

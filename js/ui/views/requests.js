@@ -1,5 +1,6 @@
 // Requests screen (managers): review shift-change and leave requests, then approve or reject.
 import { html } from '../dom.js';
+import { codePill } from '../code-pill.js';
 import { toast } from '../sheet.js';
 import { statusText } from './request-sheet.js';
 import { can } from '../../core/permissions.js';
@@ -8,8 +9,8 @@ import { fmtDay } from '../../core/dates.js';
 const FILTERS = [['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']];
 
 const describe = r => (r.kind === 'change'
-  ? `${fmtDay(r.days[0].date)}: ${r.days[0].fromCode ?? '–'} → ${r.toCode}`
-  : `${r.toCode} · ${r.days.map(d => fmtDay(d.date)).join(', ')}`);
+  ? html`${fmtDay(r.days[0].date)}: ${r.days[0].fromCode ? codePill(r.days[0].fromCode) : '–'} → ${codePill(r.toCode)}`
+  : html`${codePill(r.toCode)} · ${r.days.map(d => fmtDay(d.date)).join(', ')}`);
 
 function renderRow(r, usersById, canDecide, busy) {
   const who = usersById?.[r.requester]?.displayName ?? r.requester;

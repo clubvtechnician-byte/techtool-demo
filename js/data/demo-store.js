@@ -5,7 +5,12 @@ import { dutyNow } from '../core/dates.js';
 import { can } from '../core/permissions.js';
 import { validateTool } from '../core/tools.js';
 import { codeOn, upsertPeriod } from '../core/roster-merge.js';
-import { occurrencesToCreate } from '../core/tasks.js';
+import { occurrencesToCreate, taskMainShifts } from '../core/tasks.js';
+import { taskRecipients, shiftMembers } from '../core/notify.js';
+import { findMentions } from '../core/mentions.js';
+import { recheckOptions, againOf } from '../core/recheck.js';
+import { canSeeProject, sortProjects } from '../core/projects.js';
+import { DEFAULT_PIN, pinnedUntil, isPinned } from '../core/announcements.js';
 import { validateRequest, refreshApplied } from '../core/requests.js';
 import { uuid } from './uuid.js';
 
@@ -69,6 +74,33 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
   };
   const dropPhotos = keys => Promise.all((keys || []).map(k => blobs.del(k)));
 
+  // One notification per recipient, written in the same save as the event that causes it.
+  // Older saved state may have no list yet; notifications older than 30 days are dropped.
+  const NOTE_MS = 30 * 24 * 3600 * 1000;
+  function pushNotes(s, recipients, base) {
+    const at = now();
+    const cutoff = new Date(at.getTime() - NOTE_MS).toISOString();
+    s.notifications = (s.notifications ?? []).filter(n => n.createdAt >= cutoff);
+    for (const recipient of new Set(recipients)) {
+      s.notifications.push({ id: uuid(), recipient, readAt: null, createdAt: at.toISOString(), ...base });
+    }
+  }
+  const myNotes = (s, me) => (s.notifications ?? []).filter(n => n.recipient === me.id);
+
+  // @ mentions in a report: the people named and everyone in the main shifts named, on the
+  // report's duty day. rep.notified remembers who was told, so an edit only tells newcomers.
+  function notifyMentions(s, me, rep) {
+    rep.mentions = findMentions(rep.text, s.users);
+    const everyone = [...rep.mentions.userIds, ...shiftMembers(s.periods, s.users, rep.mentions.shifts, rep.dutyDate)];
+    const told = new Set(rep.notified ?? []);
+    const fresh = [...new Set(everyone)].filter(id => id !== me.id && !told.has(id));
+    pushNotes(s, fresh, {
+      kind: 'mention', actor: me.id, actorName: me.rosterName, refType: 'report', refId: rep.id, date: rep.dutyDate,
+      text: `${me.rosterName} mentioned you: ${rep.text.length > 60 ? `${rep.text.slice(0, 60)}…` : rep.text}`,
+    });
+    rep.notified = [...told, ...fresh];
+  }
+
   const store = {
     // ---- Session ----
     session: () => read(s => { const u = actorOf(s); return u ? publicUser(u) : null; }),
@@ -120,6 +152,12 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       target.password = temp;
       target.mustChangePassword = true;
     }),
+    setCanRecheck: (id, on) => write((s, me) => {
+      const target = byId(s.users, id);
+      need(me, 'users.setRecheck', target);
+      target.canRecheck = !!on;
+      return publicUser(target);
+    }),
     setRole: (id, role) => write((s, me) => {
       const target = byId(s.users, id);
       if (role !== 'manager' && role !== 'member') throw denied();
@@ -152,19 +190,157 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       }, { auth: false, notify: false });
       return read(s => ({
         items: s.occs
-          .filter(o => o.status === 'open' && o.dueDate <= date)
+          // A period task's single occurrence shows from its first day, though it is due on its last.
+          .filter(o => o.status === 'open' && (o.showFrom ?? o.dueDate) <= date)
           .map(occ => ({ task: byId(s.tasks, occ.taskId), occ }))
           .filter(x => x.task),
-        reports: newestFirst(s.reports.filter(r => r.dutyDate === date)),
+        // Maintenance lines carry their machine number and the latest recheck of their lot.
+        reports: newestFirst(s.reports.filter(r => r.dutyDate === date)).map(r => (r.kind === 'service'
+          ? { ...r, machineNumber: byId(s.machines, r.machineId)?.number ?? null, review: byId(s.logs, r.logId)?.review ?? null }
+          : r)),
       }));
     },
     createTask: input => write((s, me) => {
       const task = {
         ...input, id: uuid(), createdBy: me.id, createdAt: now().toISOString(),
-        priority: input.priority ?? 2, startDate: input.startDate ?? today(), repeat: input.repeat ?? 'none',
+        priority: input.priority ?? 1, startDate: input.startDate ?? today(), repeat: input.repeat ?? 'none',
       };
       s.tasks.push(task);
+      const mains = taskMainShifts(task);
+      pushNotes(s, taskRecipients(task, { periods: s.periods, users: s.users, actorId: me.id }), {
+        kind: 'task_assigned', actor: me.id, actorName: me.rosterName, refType: 'task', refId: task.id, date: task.startDate,
+        text: task.assignType === 'shifts'
+          ? `${me.rosterName} gave shift ${mains.join(', ')} a task: ${task.title}`
+          : `${me.rosterName} gave you a task: ${task.title}`,
+      });
       return task;
+    }),
+
+    // ---- Personal projects (never on the Board) ----
+    createProject: ({ ownerId, title, note = '', visibility }) => write((s, me) => {
+      const owner = byId(s.users, ownerId);
+      if (!owner) throw denied();
+      need(me, 'project.create', { ownerId });
+      const t = String(title ?? '').trim();
+      if (!t) throw new Error('Give it a name.');
+      const given = ownerId !== me.id;
+      const p = {
+        id: uuid(), owner: ownerId, ownerName: owner.rosterName, createdBy: me.id, createdByName: me.rosterName,
+        title: t, note: String(note ?? '').trim(), status: 'active',
+        // A project you make for yourself starts private; one a manager gives starts public.
+        visibility: visibility === 'public' || visibility === 'private' ? visibility : (given ? 'public' : 'private'),
+        createdAt: now().toISOString(),
+      };
+      s.projects = [...(s.projects ?? []), p];
+      if (given) {
+        pushNotes(s, [ownerId], {
+          kind: 'project', actor: me.id, actorName: me.rosterName, refType: 'project', refId: p.id, date: today(),
+          text: `${me.rosterName} gave you a project: ${t}`,
+        });
+      }
+      return p;
+    }),
+    listProjects: ownerId => read(s => {
+      const me = actorOf(s);
+      if (!me) throw denied();
+      return sortProjects((s.projects ?? []).filter(p => p.owner === ownerId && canSeeProject(me, p)));
+    }),
+    updateProject: (id, { title, note }) => write((s, me) => {
+      const p = (s.projects ?? []).find(x => x.id === id);
+      if (!p) throw denied();
+      need(me, 'project.edit', { createdBy: p.createdBy });
+      const t = String(title ?? '').trim();
+      if (!t) throw new Error('Give it a name.');
+      p.title = t;
+      p.note = String(note ?? '').trim();
+      return p;
+    }),
+    setProjectStatus: (id, status) => write((s, me) => {
+      const p = (s.projects ?? []).find(x => x.id === id);
+      if (!p || (status !== 'active' && status !== 'done')) throw denied();
+      need(me, 'project.owner', { ownerId: p.owner });
+      p.status = status;
+      return p;
+    }),
+    setProjectVisibility: (id, visibility) => write((s, me) => {
+      const p = (s.projects ?? []).find(x => x.id === id);
+      if (!p || (visibility !== 'public' && visibility !== 'private')) throw denied();
+      need(me, 'project.owner', { ownerId: p.owner });
+      p.visibility = visibility;
+      return p;
+    }),
+    deleteProject: id => write((s, me) => {
+      const p = (s.projects ?? []).find(x => x.id === id);
+      if (!p) throw denied();
+      need(me, 'project.edit', { createdBy: p.createdBy });
+      s.projects = s.projects.filter(x => x.id !== id);
+    }),
+
+    // ---- Announcements ----
+    createAnnouncement: ({ title, text = '', photos = [], pinDays = DEFAULT_PIN }) => write(async (s, me) => {
+      const t = String(title ?? '').trim();
+      if (!t) throw new Error('Give it a title.');
+      if (photos.length > MAX_PHOTOS) throw new Error('Up to 4 photos');
+      const at = now().toISOString();
+      const a = {
+        id: uuid(), author: me.id, authorName: me.rosterName, title: t, text: String(text ?? '').trim(),
+        photos: await putPhotos(photos), createdAt: at, pinnedUntil: pinnedUntil(at, Number(pinDays) || 0),
+      };
+      s.announcements = [...(s.announcements ?? []), a];
+      const everyoneElse = s.users.filter(u => u.active !== false && u.id !== me.id).map(u => u.id);
+      pushNotes(s, everyoneElse, {
+        kind: 'announcement', actor: me.id, actorName: me.rosterName, refType: 'announcement', refId: a.id,
+        date: today(), text: `${me.rosterName}: ${t}`,
+      });
+      return a;
+    }),
+    listPinnedAnnouncements: () => read(s => {
+      const at = now().toISOString();
+      return newestFirst((s.announcements ?? []).filter(a => isPinned(a, at)));
+    }),
+    getAnnouncement: id => read(s => (s.announcements ?? []).find(a => a.id === id) ?? null),
+    unpinAnnouncement: id => write((s, me) => {
+      const a = (s.announcements ?? []).find(x => x.id === id);
+      if (!a) throw denied();
+      need(me, 'content.edit', { ownerId: a.author });
+      a.pinnedUntil = null;
+      return a;
+    }),
+    updateAnnouncement: (id, { title, text }) => write((s, me) => {
+      const a = (s.announcements ?? []).find(x => x.id === id);
+      if (!a) throw denied();
+      need(me, 'content.edit', { ownerId: a.author });
+      const t = String(title ?? '').trim();
+      if (!t) throw new Error('Give it a title.');
+      a.title = t;
+      a.text = String(text ?? '').trim();
+      return a;
+    }),
+    deleteAnnouncement: id => write(async (s, me) => {
+      const a = (s.announcements ?? []).find(x => x.id === id);
+      if (!a) throw denied();
+      need(me, 'content.edit', { ownerId: a.author });
+      s.announcements = s.announcements.filter(x => x.id !== id);
+      await dropPhotos(a.photos);
+    }),
+
+    // ---- Notifications ----
+    listNotifications: () => read(s => {
+      const me = actorOf(s);
+      if (!me) throw denied();
+      return newestFirst(myNotes(s, me));
+    }),
+    unreadCount: () => read(s => {
+      const me = actorOf(s);
+      return me ? myNotes(s, me).filter(n => !n.readAt).length : 0;
+    }),
+    markNotificationRead: id => write((s, me) => {
+      const n = myNotes(s, me).find(x => x.id === id);
+      if (n && !n.readAt) n.readAt = now().toISOString();
+    }),
+    markAllNotificationsRead: () => write((s, me) => {
+      const at = now().toISOString();
+      myNotes(s, me).forEach(n => { if (!n.readAt) n.readAt = at; });
     }),
     tick: occId => write((s, me) => {
       const occ = byId(s.occs, occId);
@@ -207,6 +383,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
         photos: await putPhotos(photos), dutyDate: today(), createdAt: now().toISOString(),
       };
       s.reports.push(rep);
+      notifyMentions(s, me, rep);
       return rep;
     }),
     updateReport: (id, { text }) => write((s, me) => {
@@ -214,6 +391,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       if (!rep || rep.kind !== 'note') throw denied();
       need(me, 'content.edit', { ownerId: rep.author });
       rep.text = String(text ?? '').trim();
+      notifyMentions(s, me, rep);
       return rep;
     }),
     deleteReport: id => write(async (s, me) => {
@@ -236,8 +414,39 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
         for (const l of s.logs) {
           if (l.machineId === machine.id && (!last || l.at >= last.at)) last = l;
         }
-        return { machine, last: last ? { at: last.at, byName: last.byName } : null };
+        const again = againOf(s.logs.filter(l => l.machineId === machine.id));
+        return { machine, last: last ? { at: last.at, byName: last.byName, review: last.review ?? null } : null, again };
       })),
+    // Rechecking a Done: Approve, or Again with a comment (the doer is told). Any rechecker may
+    // overwrite an earlier result while the lot is still within its window.
+    reviewService: (logId, { result, comment = '' }) => write((s, me) => {
+      const log = byId(s.logs, logId);
+      if (!log || (result !== 'approve' && result !== 'again')) throw denied();
+      const latest = s.logs.filter(l => l.machineId === log.machineId).reduce((a, b) => (b.at > a.at ? b : a));
+      const options = recheckOptions(me, log, { nowIso: now().toISOString(), isLatest: latest.id === log.id });
+      if (!(result === 'approve' ? options.approve : options.again)) throw denied();
+      const text = String(comment ?? '').trim();
+      if (result === 'again' && !text) throw new Error('Say what needs redoing.');
+      log.review = { result, by: me.id, byName: me.rosterName, at: now().toISOString(), comment: text };
+      if (result === 'again') {
+        const number = byId(s.machines, log.machineId)?.number ?? '?';
+        pushNotes(s, [log.by].filter(id => id !== me.id), {
+          kind: 'maintenance_again', actor: me.id, actorName: me.rosterName, refType: 'log', refId: log.id, date: today(),
+          text: `${me.rosterName} asked you to redo machine #${number}: ${text}`,
+        });
+      }
+      return log;
+    }),
+    // Lots I may still recheck that nobody has checked yet, newest first.
+    listToRecheck: () => read(s => {
+      const me = actorOf(s);
+      if (!me) throw denied();
+      const at = now().toISOString();
+      return newestFirst(s.logs
+        .filter(l => !l.review && recheckOptions(me, l, { nowIso: at, isLatest: true }).approve)
+        .map(log => ({ machine: byId(s.machines, log.machineId), log }))
+        .filter(x => x.machine));
+    }),
     logService: (machineId, { note = '', photos = [] } = {}) => write(async (s, me) => {
       const machine = byId(s.machines, machineId);
       if (!machine) throw new Error('Machine not found.');
@@ -251,12 +460,20 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
         text: `${me.rosterName} serviced machine #${machine.number}`,
         photos: keys, dutyDate: today(), createdAt: at, logId: log.id, machineId,
       });
+      // Everyone who may recheck this Done is asked to check the machine.
+      const checkers = s.users.filter(u => u.active !== false && can(u, 'maintenance.recheck', { ownerId: me.id })).map(u => u.id);
+      pushNotes(s, checkers, {
+        kind: 'maintenance_done', actor: me.id, actorName: me.rosterName, refType: 'log', refId: log.id, date: today(),
+        text: `${me.rosterName} done machine #${machine.number}. Please check it.`,
+      });
       return log;
     }),
     undoService: logId => write(async (s, me) => {
       const log = byId(s.logs, logId);
       if (!log) return;
       need(me, 'content.edit', { ownerId: log.by });
+      // Once rechecked, only a manager or the admin may take a Done back, so a result is never lost quietly.
+      if (log.review && me.role !== 'manager' && me.role !== 'admin') throw denied();
       s.logs = s.logs.filter(l => l.id !== logId);
       s.reports = s.reports.filter(r => r.logId !== logId);
       await dropPhotos(log.photos);

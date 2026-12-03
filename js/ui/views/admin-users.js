@@ -22,11 +22,13 @@ export function renderUsers({ actor, users }) {
         <div class="user-badges">
           <span class="role-badge role-${u.role}">${ROLE_LABEL[u.role] ?? u.role}</span>
           ${u.active === false ? html`<span class="role-badge badge-locked">Locked</span>` : ''}
+          ${u.role === 'member' && u.canRecheck ? html`<span class="role-badge badge-recheck">Can recheck</span>` : ''}
         </div>
         <div class="user-actions">
           ${can(actor, 'users.resetPassword', u) ? html`<button type="button" class="btn btn-small" data-action="user-reset" data-id="${u.id}">Reset password</button>` : ''}
           ${can(actor, 'users.lock', u) ? html`<button type="button" class="btn btn-small" data-action="user-lock" data-id="${u.id}">${u.active === false ? 'Unlock' : 'Lock'}</button>` : ''}
           ${can(actor, 'users.setRole', u) ? html`<button type="button" class="btn btn-small" data-action="user-role" data-id="${u.id}">${u.role === 'manager' ? 'Remove manager' : 'Make manager'}</button>` : ''}
+          ${can(actor, 'users.setRecheck', u) ? html`<button type="button" class="btn btn-small" data-action="user-recheck" data-id="${u.id}">${u.canRecheck ? 'Remove recheck' : 'Allow recheck'}</button>` : ''}
         </div>
       </li>`)}
     </ul>
@@ -167,6 +169,10 @@ function handlers(ctx) {
       'user-role': (el) => toggle(async () => {
         const user = find(el.dataset.id);
         if (user) await ctx.store.setRole(user.id, user.role === 'manager' ? 'member' : 'manager');
+      }),
+      'user-recheck': (el) => toggle(async () => {
+        const user = find(el.dataset.id);
+        if (user) await ctx.store.setCanRecheck(user.id, !user.canRecheck);
       }),
     },
   };

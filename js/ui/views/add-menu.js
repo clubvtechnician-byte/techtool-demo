@@ -3,6 +3,7 @@ import { html, delegate } from '../dom.js';
 import { openSheet } from '../sheet.js';
 import { openReportForm } from './report-form.js';
 import { openTaskForm } from './task-form.js';
+import { openAnnouncementForm } from './announcement.js';
 
 export function renderAddMenu() {
   return html`
@@ -10,6 +11,7 @@ export function renderAddMenu() {
       <h2>Add</h2>
       <button type="button" class="btn btn-primary btn-big" data-action="write-report" autofocus>Write report</button>
       <button type="button" class="btn btn-big" data-action="add-task">Add task</button>
+      <button type="button" class="btn btn-big" data-action="add-announcement">Announcement</button>
     </div>`;
 }
 
@@ -18,5 +20,6 @@ export function openAddMenu(ctx) {
   delegate(sheet.el, 'click', {
     'write-report': () => { sheet.close(); openReportForm(ctx); },
     'add-task': () => { sheet.close(); openTaskForm(ctx); },
+    'add-announcement': () => { sheet.close(); openAnnouncementForm(ctx); },
   });
 }

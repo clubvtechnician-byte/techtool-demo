@@ -1,5 +1,6 @@
 // Roster: Day timeline and Month grid, each topped by its "Updated … by …" lines.
 import { html } from '../dom.js';
+import { softCodeStyle } from '../code-pill.js';
 import { renderDayTimeline, dayTimelineVm } from './day-timeline.js';
 import { winningPeriod, monthGrid } from '../../core/roster-merge.js';
 import { isLeave } from '../../core/shifts.js';
@@ -105,10 +106,11 @@ function renderCell(row, code, date, vm) {
   const pending = row.isMe && vm.pending.has(date);
   if (pending) classes.push('pending');
   if (row.isMe) classes.push('mine');
-  // class stays the last attribute so a cell reads class="…">CODE<.
+  // A cell with a code wears its Excel colour. class stays the last attribute so a cell reads class="…">CODE<.
+  const style = code ? html` style="${softCodeStyle(code)}"` : '';
   return row.isMe
-    ? html`<td data-action="request-open" data-date="${date}" role="button" tabindex="0"${pending ? html` title="Request pending"` : ''} class="${classes.join(' ')}">${code ?? ''}</td>`
-    : html`<td class="${classes.join(' ')}">${code ?? ''}</td>`;
+    ? html`<td data-action="request-open" data-date="${date}" role="button" tabindex="0"${pending ? html` title="Request pending"` : ''}${style} class="${classes.join(' ')}">${code ?? ''}</td>`
+    : html`<td${style} class="${classes.join(' ')}">${code ?? ''}</td>`;
 }
 
 export function renderRosterMonth(vm) {

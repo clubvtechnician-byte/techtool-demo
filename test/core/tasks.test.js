@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   latestScheduledOnOrBefore, occurrencesToCreate, overdueDays, missedCount,
-  textScale, heatLevel, relationTo, boardOrder, taskTag, priorityHelp,
+  textScale, heatLevel, relationTo, boardOrder, taskTag, taskTagParts, taskMainShifts, priorityHelp, weeklyCount, myTodo, repeatSentence,
 } from '../../js/core/tasks.js';
 
 const ctx = { userId: 'u2', usersById: { u1: { displayName: 'AN' }, u2: { displayName: 'BINH' } }, today: '2026-11-20' };
@@ -82,6 +82,24 @@ test('missedCount counts scheduled dates in (dueDate, today]', () => {
   assert.equal(missedCount({ repeat: 'none', startDate: '2026-11-01' }, '2026-11-13', '2026-11-16'), 0);
 });
 
+test('taskMainShifts maps split shifts to their main shift', () => {
+  const forShifts = codes => ({ assignType: 'shifts', shiftCodes: codes });
+  assert.deepEqual(taskMainShifts(forShifts(['A4', 'C', 'A3'])), ['A', 'C']);
+  assert.deepEqual(taskMainShifts(forShifts(['C2', 'B'])), ['B', 'C']);
+  assert.deepEqual(taskMainShifts(forShifts(['OFF', 'XYZ'])), []);
+  assert.deepEqual(taskMainShifts(mine), []);
+});
+
+test('a split shift sees the tasks of its main shift', () => {
+  const forShifts = codes => ({ assignType: 'shifts', shiftCodes: codes });
+  assert.equal(relationTo(forShifts(['A']), 'u9', 'A3'), 'myShift');
+  assert.equal(relationTo(forShifts(['C']), 'u9', 'C1'), 'myShift');
+  assert.equal(relationTo(forShifts(['B']), 'u9', 'A3'), 'other');
+  assert.equal(relationTo(forShifts(['A3']), 'u9', 'A1'), 'myShift'); // old data with a split code
+  assert.equal(relationTo(forShifts(['A']), 'u9', 'OFF'), 'other');
+  assert.equal(relationTo(forShifts(['A']), 'u9', null), 'other');
+});
+
 test('relationTo', () => {
   assert.equal(relationTo(mine, 'u2', 'A3'), 'mine');
   assert.equal(relationTo(shiftA3, 'u2', 'A3'), 'myShift');
@@ -103,9 +121,79 @@ test('taskTag', () => {
   const todayOcc = { dueDate: '2026-11-20', status: 'open' };
   assert.equal(taskTag(mine, { ...ctx, occ: todayOcc }), 'Assigned to you');
   assert.equal(taskTag(other, { ...ctx, occ: todayOcc }), 'Assigned to AN');
-  assert.equal(taskTag({ ...shiftA3, repeat: 'weekly' }, { ...ctx, occ: todayOcc }), 'Shift A3, weekly');
-  assert.equal(taskTag({ ...shiftA3, shiftCodes: ['A', 'A3'] }, { ...ctx, occ: todayOcc }), 'Shifts A, A3');
+  assert.equal(taskTag({ ...shiftA3, repeat: 'weekly' }, { ...ctx, occ: todayOcc }), 'Shift A, weekly');
+  assert.equal(taskTag({ ...shiftA3, shiftCodes: ['A', 'A3'] }, { ...ctx, occ: todayOcc }), 'Shift A');
+  assert.equal(taskTag({ ...shiftA3, shiftCodes: ['A4', 'C'] }, { ...ctx, occ: todayOcc }), 'Shifts A, C');
   assert.equal(taskTag({ ...mine, repeat: 'daily' }, { ...ctx, occ: todayOcc }), 'Assigned to you, daily');
   const doneOcc = { dueDate: '2026-11-10', status: 'done' };
   assert.equal(taskTag(mine, { ...ctx, occ: doneOcc }), 'Assigned to you');
+});
+
+test('taskTagParts splits shift codes from the rest', () => {
+  const todayOcc = { dueDate: '2026-11-20', status: 'open' };
+  const daily = { ...shiftA3, shiftCodes: ['A', 'A3'], repeat: 'daily' };
+  assert.deepEqual(taskTagParts(daily, { ...ctx, occ: todayOcc }), { codes: ['A'], text: 'daily' });
+  assert.deepEqual(taskTagParts(shiftA3, { ...ctx, occ: todayOcc }), { codes: ['A'], text: '' });
+  assert.deepEqual(taskTagParts(mine, { ...ctx, occ: todayOcc }), { codes: [], text: 'Assigned to you' });
+  const late = taskTagParts(shiftA3, { ...ctx, occ: { dueDate: '2026-11-17', status: 'open' } });
+  assert.deepEqual(late.codes, []);
+  assert.ok(late.text.startsWith('Missed '), late.text);
+  // taskTag still reads as before for shift tasks.
+  assert.equal(taskTag(daily, { ...ctx, occ: todayOcc }), 'Shift A, daily');
+});
+
+test('myTodo keeps only my tasks and my main shift\'s', () => {
+  const forShift = codes => mk(`s-${codes}`, { assignType: 'shifts', shiftCodes: codes, startDate: '2026-11-20' }, '2026-11-01');
+  const items = [forShift(['A']), forShift(['B']), mine, other].map(t => ({ task: t, occ: occOf(t, t.startDate) }));
+  const ids = myTodo(items, { userId: 'u2', myCode: 'A3', today: '2026-11-20' }).map(x => x.task.id);
+  assert.deepEqual(ids, ['mine', 's-A']);
+  assert.deepEqual(myTodo(items, { userId: 'u9', myCode: null, today: '2026-11-20' }), []);
+});
+
+test('weekly on several days repeats on each of them', () => {
+  const t = { repeat: 'weekly', repeatDays: [1, 4], startDate: '2026-11-16' };
+  assert.equal(latestScheduledOnOrBefore(t, '2026-11-18'), '2026-11-16');
+  assert.equal(latestScheduledOnOrBefore(t, '2026-11-19'), '2026-11-19');
+  assert.equal(latestScheduledOnOrBefore(t, '2026-11-15'), null);
+});
+
+test('weekly with an end date stops after it', () => {
+  const t = { id: 'w', repeat: 'weekly', repeatDays: [1], startDate: '2026-11-01', endDate: '2026-11-20' };
+  assert.equal(latestScheduledOnOrBefore(t, '2026-11-30'), '2026-11-16');
+  assert.deepEqual(occurrencesToCreate([t], [{ id: 'o', taskId: 'w', dueDate: '2026-11-16', status: 'done' }], '2026-11-30'), []);
+});
+
+test('a period task is one occurrence due on its last day, shown from its first', () => {
+  const t = { id: 'p1', repeat: 'period', startDate: '2026-11-20', endDate: '2026-11-26' };
+  assert.deepEqual(occurrencesToCreate([t], [], '2026-11-19'), []);
+  assert.deepEqual(occurrencesToCreate([t], [], '2026-11-20'), [{ taskId: 'p1', dueDate: '2026-11-26', showFrom: '2026-11-20' }]);
+  const done = [{ id: 'o', taskId: 'p1', dueDate: '2026-11-26', showFrom: '2026-11-20', status: 'done' }];
+  assert.deepEqual(occurrencesToCreate([t], done, '2026-11-30'), []);
+  assert.equal(missedCount(t, '2026-11-26', '2026-11-30'), 0);
+});
+
+test('weeklyCount counts picked weekdays in a range', () => {
+  assert.equal(weeklyCount([1], '2026-12-01', '2026-12-30'), 4);
+  assert.equal(weeklyCount([0, 1, 2, 3, 4, 5, 6], '2026-12-01', '2026-12-07'), 7);
+  assert.equal(weeklyCount([1], '2026-12-08', '2026-12-13'), 0);
+});
+
+test('repeatSentence spells the schedule out for the task sheet', () => {
+  assert.equal(repeatSentence({ repeat: 'none' }), 'Does not repeat');
+  assert.equal(repeatSentence({ repeat: 'weekly', repeatDays: [1, 4] }), 'Every Mon, Thu');
+  assert.equal(repeatSentence({ repeat: 'weekly', repeatDays: [0, 1, 2, 3, 4, 5, 6] }), 'Every day');
+  assert.equal(repeatSentence({ repeat: 'weekly', repeatDays: [1], endDate: '2026-12-30' }), 'Every Mon, until 30/12');
+  assert.equal(repeatSentence({ repeat: 'period', startDate: '2026-12-03', endDate: '2026-12-09' }), 'Once, from 03/12, due 09/12');
+  assert.equal(repeatSentence({ repeat: 'weekly', repeatDay: 5 }), 'Every week');
+  assert.equal(repeatSentence({ repeat: 'daily' }), 'Every day');
+  assert.equal(repeatSentence({ repeat: 'monthly' }), 'Every month');
+});
+
+test('repeat labels for the new schedules', () => {
+  const occ = { dueDate: '2026-11-20', status: 'open' };
+  const tag = extra => taskTagParts({ ...other, ...extra }, { ...ctx, occ }).text;
+  assert.equal(tag({ repeat: 'weekly', repeatDays: [1, 4] }), 'Assigned to AN, every Mon, Thu');
+  assert.equal(tag({ repeat: 'weekly', repeatDays: [0, 1, 2, 3, 4, 5, 6] }), 'Assigned to AN, daily');
+  assert.equal(tag({ repeat: 'weekly', repeatDays: [1], endDate: '2026-12-30' }), 'Assigned to AN, every Mon, until 30/12');
+  assert.equal(tag({ repeat: 'period', endDate: '2026-11-26' }), 'Assigned to AN, by 26/11');
 });

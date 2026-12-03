@@ -5,7 +5,7 @@ import { dutyNow } from '../core/dates.js';
 import { codeOn } from '../core/roster-merge.js';
 import { can } from '../core/permissions.js';
 import { html, mount, delegate } from './dom.js';
-import { renderTopBar, renderTabs, renderDock, renderCrash } from './views/shell.js';
+import { renderTopBar, renderTabs, renderFab, renderCrash } from './views/shell.js';
 import { renderLogin, loginHandlers } from './views/login.js';
 import { boardView } from './views/board.js';
 import { rosterDayView, rosterMonthView } from './views/roster.js';
@@ -14,6 +14,8 @@ import { requestsView } from './views/requests.js';
 import { maintenanceView } from './views/maintenance.js';
 import { toolsView } from './views/tools.js';
 import { openAddMenu } from './views/add-menu.js';
+import { openNotifications } from './views/notifications.js';
+import { openAnnouncement } from './views/announcement.js';
 import { accountView } from './views/account.js';
 import { adminUsersView } from './views/admin-users.js';
 import { adminRosterView } from './views/admin-roster.js';
@@ -92,6 +94,7 @@ async function paintTop(ctx) {
     todayCode: codeOn(periods, ctx.session.rosterName, ctx.today),
     menuOpen,
     canAdmin: can(ctx.session, 'users.view'),
+    unread: await store.unreadCount(),
   }));
 }
 
@@ -142,9 +145,9 @@ async function paint(id) {
     <div class="shell">
       ${store.info().persistent === false ? html`<div class="banner" role="status">Demo data won't be saved in this browser</div>` : ''}
       <div id="shell-top"></div>
-      ${renderTabs(view.tab === 'roster' ? null : view.tab)}
+      ${renderTabs(view.tab)}
       <main class="shell-main" id="shell-main">${body}</main>
-      ${renderDock(view.tab)}
+      ${renderFab()}
     </div>`);
   await paintTop(ctx);
   await view.afterMount?.(ctx, route.params);
@@ -160,6 +163,7 @@ const shellClick = {
   'toggle-menu': () => { menuOpen = !menuOpen; repaintTop(); },
   'close-menu': () => { menuOpen = false; repaintTop(); },
   add: async () => openAddMenu(await makeCtx()),
+  'bell-open': async () => openNotifications(await makeCtx(), { openAnnouncement }),
   async 'crash-reset'(el) {
     el.disabled = true;
     try { await store.resetDemo(); } catch (err) { console.error(err); }

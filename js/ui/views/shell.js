@@ -1,18 +1,27 @@
-// Chrome around every screen: top bar, tabs, dock. Pure render functions.
+// Chrome around every screen: top bar, tabs, floating add button. Pure render functions.
 import { html } from '../dom.js';
+import { codeStyle } from '../code-pill.js';
 
 export const TABS = [
   { id: 'board', label: 'Board', hash: '#/board' },
+  { id: 'roster', label: 'Roster', hash: '#/roster/day' },
   { id: 'maintenance', label: 'Maintenance', hash: '#/maintenance' },
   { id: 'tools', label: 'Tech tools', hash: '#/tools' },
 ];
 
-export function renderTopBar({ displayName, todayCode, menuOpen, canAdmin }) {
+const BELL = html`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`;
+
+// unread: the signed-in person's unread notifications; more than 9 reads "9+".
+export function renderTopBar({ displayName, todayCode, menuOpen, canAdmin, unread = 0 }) {
   return html`
     <header class="topbar">
       <span class="brand">techtool</span>
+      <button type="button" class="bell" data-action="bell-open" aria-label="${unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}">${BELL}${unread > 0
+        ? html`<b class="bell-count">${unread > 9 ? '9+' : unread}</b>` : ''}</button>
       <button type="button" class="chip" data-action="toggle-menu" aria-haspopup="menu" aria-expanded="${menuOpen ? 'true' : 'false'}">
-        <span>${displayName}</span><span class="badge" title="Today's shift">${todayCode || '—'}</span>
+        <span>${displayName}</span>${todayCode
+          ? html`<span class="badge" style="${codeStyle(todayCode)}" title="Today's shift">${todayCode}</span>`
+          : html`<span class="badge" title="Today's shift">—</span>`}
       </button>
       ${menuOpen ? html`
         <nav class="menu" role="menu" aria-label="Account menu">
@@ -34,15 +43,9 @@ export function renderTabs(active) {
 }
 
 const PLUS = html`<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
-const CAL = html`<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>`;
-
-// active: the current route name; the calendar button is lit on roster screens.
-export function renderDock(active) {
-  return html`
-    <footer class="dock">
-      <button type="button" class="dock-btn dock-add" data-action="add" aria-label="Add">${PLUS}</button>
-      <a class="dock-btn dock-cal" href="#/roster/day"${active === 'roster' ? html` aria-current="page"` : ''} aria-label="Roster">${CAL}</a>
-    </footer>`;
+// The round "+" in the bottom-right corner; it opens Write report / Add task.
+export function renderFab() {
+  return html`<button type="button" class="fab" data-action="add" aria-label="Add">${PLUS}</button>`;
 }
 
 // Shown instead of a blank page when a screen fails to render.

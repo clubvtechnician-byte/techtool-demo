@@ -1,5 +1,6 @@
 // Tasks: recurrence, overdue scale and heat. Pure logic, ISO 'YYYY-MM-DD' dates.
 import { addDays, diffDays, weekdayOf, fmtDM } from './dates.js';
+import { mainShift } from './shift-colors.js';
 
 const MAX_SCALE = 2.5;
 
@@ -11,16 +12,38 @@ function monthlyDate(task, y, m) {
   return `${y}-${pad(m)}-${pad(Math.min(task.repeatDay, daysInMonth(y, m)))}`;
 }
 
+const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+
+// Weekdays (0 = Sunday) a repeating task falls on. Older weekly tasks keep a single repeatDay.
+export function scheduleDays(task) {
+  if (task.repeat === 'daily') return ALL_DAYS;
+  if (Array.isArray(task.repeatDays)) return task.repeatDays;
+  return task.repeatDay === undefined || task.repeatDay === null ? [] : [Number(task.repeatDay)];
+}
+
+// How many of the given weekdays fall in [from, to].
+export function weeklyCount(days, from, to) {
+  let n = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) if (days.includes(weekdayOf(d))) n += 1;
+  return n;
+}
+
 // Latest scheduled date <= iso (and >= startDate), or null if none yet.
+// A weekly task with an endDate never schedules after it. A period task, like 'none', has one date.
 export function latestScheduledOnOrBefore(task, iso) {
   if (iso < task.startDate) return null;
   switch (task.repeat) {
     case 'daily':
       return iso;
     case 'weekly': {
-      const back = (weekdayOf(iso) - task.repeatDay + 7) % 7;
-      const d = addDays(iso, -back);
-      return d >= task.startDate ? d : null;
+      const days = scheduleDays(task);
+      const top = task.endDate && iso > task.endDate ? task.endDate : iso;
+      for (let back = 0; back < 7; back += 1) {
+        const d = addDays(top, -back);
+        if (d < task.startDate) return null;
+        if (days.includes(weekdayOf(d))) return d;
+      }
+      return null;
     }
     case 'monthly': {
       let y = Number(iso.slice(0, 4));
@@ -45,6 +68,11 @@ export function occurrencesToCreate(tasks, occs, today) {
     if (mine.some(o => o.status === 'open')) continue;
     const latest = latestScheduledOnOrBefore(task, today);
     if (!latest) continue;
+    if (task.repeat === 'period') {
+      // One occurrence ever: shown from the first day, due on the last.
+      if (mine.length === 0) out.push({ taskId: task.id, dueDate: task.endDate, showFrom: task.startDate });
+      continue;
+    }
     const lastDue = mine.reduce((max, o) => (o.dueDate > max ? o.dueDate : max), '');
     if (latest > lastDue) out.push({ taskId: task.id, dueDate: latest });
   }
@@ -57,7 +85,7 @@ export function overdueDays(dueDate, today) {
 
 // Scheduled dates falling in (dueDate, today].
 export function missedCount(task, dueDate, today) {
-  if (task.repeat === 'none') return 0;
+  if (task.repeat === 'none' || task.repeat === 'period') return 0;
   let count = 0;
   for (let d = latestScheduledOnOrBefore(task, today); d && d > dueDate; d = latestScheduledOnOrBefore(task, addDays(d, -1))) {
     count += 1;
@@ -76,9 +104,20 @@ export function heatLevel(scale) {
   return 0;
 }
 
+const MAIN_ORDER = ['A', 'B', 'C'];
+
+// The main shifts (A, B, C) a shift task is for. Tasks go to main shifts and split shifts
+// follow theirs, so older tasks saved with a split code (A3) count as their main shift (A).
+export function taskMainShifts(task) {
+  if (task.assignType !== 'shifts') return [];
+  const mains = new Set((task.shiftCodes || []).map(mainShift).filter(Boolean));
+  return MAIN_ORDER.filter(m => mains.has(m));
+}
+
 export function relationTo(task, userId, myCode) {
   if (task.assignType === 'person' && task.assigneeUser === userId) return 'mine';
-  if (task.assignType === 'shifts' && (task.shiftCodes || []).includes(myCode)) return 'myShift';
+  const myMain = mainShift(myCode);
+  if (myMain && taskMainShifts(task).includes(myMain)) return 'myShift';
   return 'other';
 }
 
@@ -86,6 +125,11 @@ const RELATION_RANK = { mine: 0, myShift: 1, other: 2 };
 
 function scaleOf({ task, occ }, today) {
   return occ.status === 'done' ? 1 : textScale(task.priority, overdueDays(occ.dueDate, today));
+}
+
+// My to-do (Account page): only tasks given to me or to my main shift today, in Board order.
+export function myTodo(items, { userId, myCode, today }) {
+  return boardOrder(items, { userId, myCode, today }).filter(i => relationTo(i.task, userId, myCode) !== 'other');
 }
 
 export function boardOrder(items, { userId, myCode, today }) {
@@ -110,24 +154,53 @@ export function boardOrder(items, { userId, myCode, today }) {
 }
 
 const REPEAT_LABEL = { daily: 'daily', weekly: 'weekly', monthly: 'monthly' };
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MON_FIRST = [1, 2, 3, 4, 5, 6, 0];
 
-export function taskTag(task, { userId, usersById, today, occ }) {
+// The schedule spelled out for the task sheet: "Every Mon, Thu", "Once, from 03/12, due 09/12"…
+export function repeatSentence(task) {
+  if (task.repeat === 'period') return `Once, from ${fmtDM(task.startDate)}, due ${fmtDM(task.endDate)}`;
+  if (task.repeat === 'weekly' && Array.isArray(task.repeatDays)) {
+    const label = repeatLabel(task);
+    return label.startsWith('daily') ? `Every day${label.slice(5)}` : `E${label.slice(1)}`;
+  }
+  return { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', monthly: 'Every month' }[task.repeat] ?? 'Does not repeat';
+}
+
+// "every Mon, Thu", "daily", "…, until 30/12", "by 26/11"; older weekly tasks just say "weekly".
+function repeatLabel(task) {
+  if (task.repeat === 'period') return task.endDate ? `by ${fmtDM(task.endDate)}` : '';
+  if (task.repeat === 'weekly' && Array.isArray(task.repeatDays)) {
+    const days = MON_FIRST.filter(d => task.repeatDays.includes(d));
+    const base = days.length === 7 ? 'daily' : `every ${days.map(d => DAY_NAMES[d]).join(', ')}`;
+    return task.endDate ? `${base}, until ${fmtDM(task.endDate)}` : base;
+  }
+  return REPEAT_LABEL[task.repeat] ?? '';
+}
+
+// The tag under a task, split so the UI can draw shift codes as coloured pills:
+// codes is non-empty only for a task given to shifts that is not overdue, and text is then
+// just its repeat label (or ''). Every other tag is all text.
+export function taskTagParts(task, { userId, usersById, today, occ }) {
   const days = occ && occ.status === 'open' ? overdueDays(occ.dueDate, today) : 0;
   if (days >= 1) {
-    const missed = task.repeat !== 'none' ? missedCount(task, occ.dueDate, today) : 0;
+    const missed = missedCount(task, occ.dueDate, today);
     const what = missed >= 1 ? `${missed}×` : `${days} ${days === 1 ? 'day' : 'days'}`;
-    return `Missed ${what}, due ${fmtDM(occ.dueDate)}`;
+    return { codes: [], text: `Missed ${what}, due ${fmtDM(occ.dueDate)}` };
   }
-  let who;
-  if (task.assignType === 'shifts') {
-    const codes = task.shiftCodes || [];
-    who = `${codes.length === 1 ? 'Shift' : 'Shifts'} ${codes.join(', ')}`;
-  } else {
-    who = task.assigneeUser === userId
-      ? 'Assigned to you'
-      : `Assigned to ${usersById[task.assigneeUser]?.displayName ?? 'someone'}`;
-  }
-  return REPEAT_LABEL[task.repeat] ? `${who}, ${REPEAT_LABEL[task.repeat]}` : who;
+  const repeat = repeatLabel(task);
+  if (task.assignType === 'shifts') return { codes: taskMainShifts(task), text: repeat };
+  const who = task.assigneeUser === userId
+    ? 'Assigned to you'
+    : `Assigned to ${usersById[task.assigneeUser]?.displayName ?? 'someone'}`;
+  return { codes: [], text: repeat ? `${who}, ${repeat}` : who };
+}
+
+export function taskTag(task, opts) {
+  const { codes, text } = taskTagParts(task, opts);
+  if (!codes.length) return text;
+  const who = `${codes.length === 1 ? 'Shift' : 'Shifts'} ${codes.join(', ')}`;
+  return text ? `${who}, ${text}` : who;
 }
 
 export function priorityHelp(p) {

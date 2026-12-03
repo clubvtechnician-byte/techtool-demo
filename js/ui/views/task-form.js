@@ -1,28 +1,140 @@
-// Add task: name, note, assignee (person or shifts), repeat, start date and priority.
-import { html, mount, delegate } from '../dom.js';
+// Add task: name, note, assignee (a person or main shifts), when, and priority.
+// "When" has three ways to pick the date: On a day stands alone; Every (weekdays) and
+// For a period (from–to) each have a tick box and may be combined.
+import { html, raw, mount, delegate } from '../dom.js';
+import { codePill, codeStyle } from '../code-pill.js';
+import { trailingMention, exactMention, mentionSuggestions, stripMention } from '../../core/mentions.js';
+import { shiftMembers } from '../../core/notify.js';
 import { openSheet, toast } from '../sheet.js';
-import { WORK_CODE_ORDER } from '../../core/shifts.js';
-import { priorityHelp } from '../../core/tasks.js';
-import { weekdayOf } from '../../core/dates.js';
+import { priorityHelp, weeklyCount } from '../../core/tasks.js';
+import { addDays, diffDays, fmtDay, weekdayOf } from '../../core/dates.js';
 
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const REPEATS = [['none', 'None'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly']];
-const DATES = Array.from({ length: 31 }, (_, i) => i + 1);
+// Tasks go to the main shifts; split shifts (A1–A4, C1, C2) follow theirs.
+const MAIN_SHIFTS = ['A', 'B', 'C'];
+const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const CHECK = raw('<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg>');
 
 const pressed = on => (on ? 'true' : 'false');
+const dayMonth = iso => fmtDay(iso).split(' ').slice(1).join(' '); // "3 Dec"
+const relDay = n => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`);
 
-// vm: { draft, users, error? }. Missing draft fields fall back to defaults.
-export function renderTaskForm({ draft, users, error = '', busy = false }) {
+// A picked @mention applied to the draft: shifts add up; a person replaces them (and the other way round).
+export function applyMention(draft, m) {
+  if (m.kind === 'shift') {
+    const wasPerson = draft.assignType !== 'shifts';
+    const codes = wasPerson ? [] : (draft.shiftCodes || []);
+    return {
+      draft: { ...draft, assignType: 'shifts', shiftCodes: codes.includes(m.code) ? codes : [...codes, m.code] },
+      note: wasPerson && draft.assigneeUser ? 'Switched to Shift.' : '',
+    };
+  }
+  const hadShifts = draft.assignType === 'shifts' && (draft.shiftCodes || []).length > 0;
+  return { draft: { ...draft, assignType: 'person', assigneeUser: m.id }, note: hadShifts ? 'Switched to Person.' : '' };
+}
+
+// The @ suggestions under the task name (draft.suggest), and a line when a pick switched the assignee.
+export function renderMentionList(suggest = [], note = '') {
+  return html`${suggest.length ? html`<ul class="mention-list" aria-label="Suggestions">${suggest.map(s => html`<li>
+      <button type="button" class="mention-pick" data-action="mention-pick" data-kind="${s.kind}" data-value="${s.kind === 'shift' ? s.code : s.id}">${s.kind === 'shift'
+        ? html`${codePill(s.code)} <span class="muted">Shift ${s.code}</span>`
+        : html`<b>${s.rosterName}</b> <span class="muted">${s.displayName ?? ''}</span>`}</button></li>`)}</ul>` : ''}
+    ${note ? html`<p class="muted help">${note}</p>` : ''}`;
+}
+
+export function defaultWhen(today) {
+  return { offset: 0, every: false, range: false, days: [weekdayOf(today)], from: today, to: addDays(today, 6) };
+}
+
+const pickedDays = w => DAY_ORDER.filter(d => w.days.includes(d));
+
+// The store input for a When choice, or { error }.
+export function whenToInput(w, today) {
+  if (!w.every && !w.range) return { repeat: 'none', startDate: addDays(today, w.offset) };
+  const days = pickedDays(w);
+  if (w.every && days.length === 0) return { error: 'Pick at least one day.' };
+  if (w.range && w.to < w.from) return { error: 'The end date must not be before the start date.' };
+  if (w.every && w.range && weeklyCount(days, w.from, w.to) === 0) return { error: 'None of the picked days falls in this period.' };
+  if (w.every && !w.range) return { repeat: 'weekly', repeatDays: days, startDate: today };
+  if (!w.every) return { repeat: 'period', startDate: w.from, endDate: w.to };
+  return { repeat: 'weekly', repeatDays: days, startDate: w.from, endDate: w.to };
+}
+
+export function whenSummary(w, today) {
+  if (!w.every && !w.range) return `One-off, due ${fmtDay(addDays(today, w.offset))} (${relDay(w.offset).toLowerCase()}).`;
+  const checked = whenToInput(w, today);
+  if (checked.error) return checked.error;
+  const days = pickedDays(w);
+  const which = days.length === 7 ? 'every day' : `every ${days.map(d => DAY_SHORT[d]).join(', ')}`;
+  if (!w.range) return `Repeats ${which}, starting today.`;
+  if (!w.every) return `One task, shown from ${fmtDay(w.from)}, due ${fmtDay(w.to)} (${diffDays(w.from, w.to) + 1} days). Tick once when done.`;
+  const n = weeklyCount(days, w.from, w.to);
+  return `Repeats ${which} from ${fmtDay(w.from)} to ${fmtDay(w.to)}: ${n} time${n === 1 ? '' : 's'}.`;
+}
+
+const modeClass = on => (on ? 'is-on' : 'is-off');
+const stepRow = (label, offset, labelAction) => html`
+  <div class="when-step-row">
+    <button type="button" class="when-step" data-action="when-step" data-step="-1" aria-label="Previous day"${offset === 0 ? html` disabled` : ''}>◀</button>
+    ${labelAction ? html`<button type="button" class="when-label" data-action="${labelAction}">${label}</button>` : html`<span class="when-label">${label}</span>`}
+    <button type="button" class="when-step" data-action="when-step" data-step="1" aria-label="Next day">▶</button>
+  </div>`;
+const tick = (value, on, label) => html`<button type="button" class="when-tick" role="checkbox" aria-checked="${pressed(on)}" aria-label="${label}" data-action="when-tick" data-value="${value}">${CHECK}</button>`;
+
+function renderWhen(w, today) {
+  const date = addDays(today, w.offset);
+  return html`
+    <fieldset class="field"><legend>When</legend>
+      <div class="when">
+        <div class="when-mode ${modeClass(!w.every && !w.range)}" data-action="when-mode" data-value="day">
+          <div class="when-title">On a day</div>
+          ${stepRow(dayMonth(date), w.offset, 'when-date')}
+          ${stepRow(relDay(w.offset), w.offset, null)}
+          <input type="date" class="when-hidden" name="whenDate" min="${today}" value="${date}" tabindex="-1" aria-hidden="true">
+        </div>
+        <div class="when-vline" aria-hidden="true"></div>
+        <div class="when-right">
+          <div class="when-mode ${modeClass(w.every)}" data-action="when-mode" data-value="every">
+            <div class="when-title">Every</div>${tick('every', w.every, 'Use Every')}
+            <div class="when-days">${DAY_ORDER.map(d => html`<button type="button" class="when-weekday" data-action="when-day" data-value="${d}" aria-pressed="${pressed(w.days.includes(d))}">${DAY_SHORT[d]}</button>`)}</div>
+          </div>
+          <div class="when-hline" aria-hidden="true"></div>
+          <div class="when-mode ${modeClass(w.range)}" data-action="when-mode" data-value="range">
+            <div class="when-title">For a period</div>${tick('range', w.range, 'Use For a period')}
+            <div class="when-range">
+              <span>From</span><button type="button" class="when-label" data-action="when-from">${dayMonth(w.from)}</button>
+              <span>to</span><button type="button" class="when-label" data-action="when-to">${dayMonth(w.to)}</button>
+            </div>
+            <input type="date" class="when-hidden" name="whenFrom" min="${today}" value="${w.from}" tabindex="-1" aria-hidden="true">
+            <input type="date" class="when-hidden" name="whenTo" min="${today}" value="${w.to}" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+      </div>
+      <p class="when-summary">${whenSummary(w, today)}</p>
+    </fieldset>`;
+}
+
+// A shift task tells the people on that shift on its first day; with no roster for that day
+// nobody would hear of it, so the form says so (spec 7.3). periods: null when not known.
+function nobodyToTell(d, users, today, periods) {
+  if (!periods || d.assignType !== 'shifts' || !(d.shiftCodes || []).length) return false;
+  const schedule = whenToInput(d.when ?? defaultWhen(today), today);
+  if (schedule.error) return false;
+  return shiftMembers(periods, users, d.shiftCodes, schedule.startDate).length === 0;
+}
+
+// vm: { draft, users, today, periods?, error?, busy? }. Missing draft fields fall back to defaults.
+export function renderTaskForm({ draft, users, today, periods = null, error = '', busy = false }) {
   const d = draft || {};
   const assignType = d.assignType === 'shifts' ? 'shifts' : 'person';
-  const repeat = d.repeat || 'none';
-  const priority = d.priority ?? 2;
+  const priority = d.priority ?? 1;
   const codes = d.shiftCodes || [];
   const active = users.filter(u => u.active !== false);
   return html`
     <form class="sheet-body" data-action="save" novalidate>
       <h2>Add task</h2>
-      <div class="field"><label for="task-title">Task</label><input id="task-title" name="title" value="${d.title ?? ''}" autocomplete="off" autofocus></div>
+      <div class="field"><label for="task-title">Task</label><input id="task-title" name="title" value="${d.title ?? ''}" autocomplete="off" autofocus placeholder="Type @A, @B, @C or @name to assign">
+        <div data-role="mentions">${renderMentionList(d.suggest, d.mentionNote)}</div></div>
       <div class="field"><label for="task-note">Note (optional)</label><textarea id="task-note" name="note" rows="3">${d.note ?? ''}</textarea></div>
       <fieldset class="field"><legend>Assign to</legend>
         <div class="seg">
@@ -31,14 +143,10 @@ export function renderTaskForm({ draft, users, error = '', busy = false }) {
         </div>
         ${assignType === 'person'
           ? html`<select name="assigneeUser" aria-label="Person"><option value="">Pick a person…</option>${active.map(u => html`<option value="${u.id}"${u.id === d.assigneeUser ? html` selected` : ''}>${u.displayName}</option>`)}</select>`
-          : html`<div class="chips">${WORK_CODE_ORDER.map(c => html`<button type="button" class="chip-toggle" data-action="shift-toggle" data-value="${c}" aria-pressed="${pressed(codes.includes(c))}">${c}</button>`)}</div>`}
+          : html`<div class="chips">${MAIN_SHIFTS.map(c => html`<button type="button" class="chip-toggle chip-code" data-action="shift-toggle" data-value="${c}" aria-pressed="${pressed(codes.includes(c))}" style="${codeStyle(c)}">${c}</button>`)}</div>`}
+        ${nobodyToTell(d, users, today, periods) ? html`<p class="warn-text help" role="status">No roster for that day yet. Nobody will be notified.</p>` : ''}
       </fieldset>
-      <fieldset class="field"><legend>Repeat</legend>
-        <div class="seg">${REPEATS.map(([v, label]) => html`<button type="button" class="seg-btn" data-action="repeat" data-value="${v}" aria-pressed="${pressed(repeat === v)}">${label}</button>`)}</div>
-        ${repeat === 'weekly' ? html`<label class="inline">Weekly on <select name="repeatDay">${WEEKDAYS.map((n, i) => html`<option value="${i}"${i === d.repeatDay ? html` selected` : ''}>${n}</option>`)}</select></label>` : ''}
-        ${repeat === 'monthly' ? html`<label class="inline">Monthly on day <select name="repeatDay">${DATES.map(n => html`<option value="${n}"${n === d.repeatDay ? html` selected` : ''}>${n}</option>`)}</select></label>` : ''}
-      </fieldset>
-      <div class="field"><label for="task-start">Start date</label><input id="task-start" type="date" name="startDate" value="${d.startDate ?? ''}"></div>
+      ${renderWhen(d.when ?? defaultWhen(today), today)}
       <fieldset class="field"><legend>Priority</legend>
         <div class="seg">${[1, 2, 3].map(p => html`<button type="button" class="seg-btn" data-action="priority" data-value="${p}" aria-pressed="${pressed(priority === p)}">×${p}</button>`)}</div>
         <p class="muted help">${priorityHelp(priority)}</p>
@@ -51,39 +159,33 @@ export function renderTaskForm({ draft, users, error = '', busy = false }) {
     </form>`;
 }
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const isIsoDate = v => typeof v === 'string' && ISO_DATE.test(v)
-  && (d => !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v)(new Date(`${v}T00:00:00Z`));
-
-// First failure wins. An absent startDate is allowed (the store fills in today); '' or garbage is not. On success returns the input for store.createTask.
-export function validateTaskDraft(draft) {
+// First failure wins. On success returns the input for store.createTask.
+export function validateTaskDraft(draft, today) {
   const title = String(draft.title ?? '').trim();
   if (!title) return { ok: false, error: 'Give the task a name.' };
-  if (draft.startDate != null && !isIsoDate(draft.startDate)) return { ok: false, error: 'Pick a start date.' };
   const shifts = draft.assignType === 'shifts';
   if (!shifts && !draft.assigneeUser) return { ok: false, error: 'Pick a person.' };
   if (shifts && !(draft.shiftCodes || []).length) return { ok: false, error: 'Pick at least one shift.' };
-  const repeat = draft.repeat || 'none';
+  const schedule = whenToInput(draft.when ?? defaultWhen(today), today);
+  if (schedule.error) return { ok: false, error: schedule.error };
   const input = {
     title,
     note: String(draft.note ?? '').trim(),
     assignType: shifts ? 'shifts' : 'person',
     ...(shifts ? { shiftCodes: [...draft.shiftCodes] } : { assigneeUser: draft.assigneeUser }),
-    repeat,
-    ...(repeat === 'weekly' || repeat === 'monthly' ? { repeatDay: Number(draft.repeatDay) } : {}),
-    startDate: draft.startDate,
-    priority: draft.priority ?? 2,
+    ...schedule,
+    priority: draft.priority ?? 1,
   };
   return { ok: true, input };
 }
 
 // Returns a save function that ignores calls while a save is pending, so a double tap posts once.
 // Resolves to { ok: true }, { ok: false, error }, or null when ignored.
-export function createTaskSaver(store, getDraft, onBusy = () => {}) {
+export function createTaskSaver(store, getDraft, onBusy = () => {}, today) {
   let busy = false;
   return async () => {
     if (busy) return null;
-    const r = validateTaskDraft(getDraft());
+    const r = validateTaskDraft(getDraft(), today);
     if (!r.ok) return r;
     busy = true;
     onBusy(true);
@@ -99,43 +201,98 @@ export function createTaskSaver(store, getDraft, onBusy = () => {}) {
   };
 }
 
+const openPicker = (root, name) => { try { root.querySelector(`input[name="${name}"]`)?.showPicker(); } catch { /* no picker here */ } };
+
 export async function openTaskForm(ctx) {
-  const users = await ctx.store.listUsers();
-  const draft = { title: '', note: '', assignType: 'person', assigneeUser: '', shiftCodes: [], repeat: 'none', startDate: ctx.today, priority: 2 };
+  const [users, periods] = await Promise.all([ctx.store.listUsers(), ctx.store.listPeriods()]);
+  const today = ctx.today;
+  const draft = { title: '', note: '', assignType: 'person', assigneeUser: '', shiftCodes: [], when: defaultWhen(today), priority: 1 };
+  const w = draft.when;
   let error = '';
   let busy = false;
   const sheet = openSheet(html`<div data-role="body"></div>`);
   const body = sheet.el.querySelector('[data-role="body"]');
 
   function paint() {
-    const { action, value } = document.activeElement?.dataset ?? {};
-    mount(body, renderTaskForm({ draft, users, error, busy }));
-    if (action) body.querySelector(`[data-action="${action}"]${value !== undefined ? `[data-value="${value}"]` : ''}`)?.focus();
+    const { action, value, step } = document.activeElement?.dataset ?? {};
+    mount(body, renderTaskForm({ draft, users, today, periods, error, busy }));
+    if (action) {
+      const extra = value !== undefined ? `[data-value="${value}"]` : step !== undefined ? `[data-step="${step}"]` : '';
+      body.querySelector(`[data-action="${action}"]${extra}`)?.focus();
+    }
   }
   paint();
 
+  const useDay = () => { w.every = false; w.range = false; };
+
+  // @ in the task name: an exact @A / @name followed by a space assigns at once; otherwise
+  // a list of suggestions follows the typing. Only the list repaints, so the caret stays put.
+  const paintMentions = () => {
+    const box = body.querySelector('[data-role="mentions"]');
+    if (box) mount(box, renderMentionList(draft.suggest, draft.mentionNote));
+  };
+  const focusTitle = () => {
+    const input = body.querySelector('#task-title');
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  };
+  const assignFromMention = (m, title) => {
+    const { draft: next, note } = applyMention(draft, m);
+    Object.assign(draft, next, { title, suggest: [], mentionNote: note });
+    paint();
+    focusTitle();
+  };
+  const onTitle = (value) => {
+    draft.title = value;
+    const typed = /(?:^|\s)@([\p{L}\p{N}_]+)\s$/u.exec(value);
+    const exact = typed && exactMention(typed[1], users);
+    if (exact) { assignFromMention(exact, stripMention(value, typed[1]) + ' '); return; }
+    const partial = trailingMention(value);
+    draft.suggest = partial === null ? [] : mentionSuggestions(partial, users);
+    paintMentions();
+  };
+
   sheet.el.addEventListener('input', (ev) => {
     const { name, value } = ev.target;
-    if (['title', 'note', 'startDate', 'assigneeUser'].includes(name)) draft[name] = value;
-    if (name === 'repeatDay') draft.repeatDay = Number(value);
+    if (name === 'title') { onTitle(value); return; }
+    if (['note', 'assigneeUser'].includes(name)) draft[name] = value;
+    if (name === 'whenDate' && value) { useDay(); w.offset = Math.max(0, diffDays(today, value)); paint(); }
+    if (name === 'whenFrom' && value) { w.range = true; w.from = value; if (w.to < w.from) w.to = w.from; paint(); }
+    if (name === 'whenTo' && value) { w.range = true; w.to = value; paint(); }
   });
   delegate(sheet.el, 'click', {
     close: () => sheet.close(),
+    'mention-pick': (el) => {
+      const pick = (draft.suggest || []).find(s => s.kind === el.dataset.kind && (s.code ?? s.id) === el.dataset.value);
+      if (!pick) return;
+      // Drop the half-typed "@par" from the name; the pick goes to Assign to.
+      const title = String(draft.title).replace(/(^|\s)@[\p{L}\p{N}_]*$/u, '$1').trimEnd();
+      assignFromMention(pick, title ? `${title} ` : '');
+    },
     'assign-type': (el) => { draft.assignType = el.dataset.value; paint(); },
     'shift-toggle': (el) => {
       const c = el.dataset.value;
       draft.shiftCodes = draft.shiftCodes.includes(c) ? draft.shiftCodes.filter(x => x !== c) : [...draft.shiftCodes, c];
       paint();
     },
-    repeat: (el) => {
-      draft.repeat = el.dataset.value;
-      if (draft.repeat === 'weekly') draft.repeatDay = weekdayOf(ctx.today);
-      if (draft.repeat === 'monthly') draft.repeatDay = Number(ctx.today.slice(8, 10));
+    // Tapping a faded mode brings it back: On a day alone, or ticks Every / For a period.
+    'when-mode': (el) => {
+      if (el.dataset.value === 'day') useDay(); else w[el.dataset.value] = true;
       paint();
     },
+    'when-step': (el) => { useDay(); w.offset = Math.max(0, w.offset + Number(el.dataset.step)); paint(); },
+    'when-date': () => { useDay(); paint(); openPicker(body, 'whenDate'); },
+    'when-tick': (el) => { w[el.dataset.value] = !w[el.dataset.value]; paint(); },
+    'when-day': (el) => {
+      const d = Number(el.dataset.value);
+      w.every = true;
+      w.days = w.days.includes(d) ? w.days.filter(x => x !== d) : [...w.days, d];
+      paint();
+    },
+    'when-from': () => { w.range = true; paint(); openPicker(body, 'whenFrom'); },
+    'when-to': () => { w.range = true; paint(); openPicker(body, 'whenTo'); },
     priority: (el) => { draft.priority = Number(el.dataset.value); paint(); },
   });
-  const save = createTaskSaver(ctx.store, () => draft, (b) => { busy = b; if (b) { error = ''; paint(); } });
+  const save = createTaskSaver(ctx.store, () => draft, (b) => { busy = b; if (b) { error = ''; paint(); } }, today);
   delegate(sheet.el, 'submit', {
     save: async (form, ev) => {
       ev.preventDefault();

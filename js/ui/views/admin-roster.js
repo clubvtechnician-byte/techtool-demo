@@ -1,5 +1,6 @@
 // Upload roster: the Excel file is parsed in the browser, previewed, then saved.
 import { html } from '../dom.js';
+import { codePill } from '../code-pill.js';
 import { toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { parseRoster, workbookToAoa } from '../../core/roster-parse.js';
@@ -26,7 +27,7 @@ function renderPreview(parsed, unlinkedNames, busy) {
     <p>${parsed.people.length} ${parsed.people.length === 1 ? 'person' : 'people'}</p>
     <table class="code-table">
       <thead><tr><th>Code</th><th>Hours</th></tr></thead>
-      <tbody>${parsed.shiftCodes.map(s => html`<tr><td>${s.code}</td><td>${fmtRange(s)}</td></tr>`)}</tbody>
+      <tbody>${parsed.shiftCodes.map(s => html`<tr><td>${codePill(s.code)}</td><td>${fmtRange(s)}</td></tr>`)}</tbody>
     </table>
     ${parsed.warnings.length ? html`<ul class="roster-warnings">${parsed.warnings.map(w => html`<li class="warn-text">${w}</li>`)}</ul>` : ''}
     ${unlinkedNames.length ? html`<ul class="roster-unlinked">${unlinkedNames.map(n => html`<li class="muted">${n} is not linked to an account</li>`)}</ul>` : ''}

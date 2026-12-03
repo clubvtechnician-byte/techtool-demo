@@ -50,7 +50,7 @@ test('Users: badges, lock state, escaping and the no-access message', () => {
 test('Roster upload: preview shows period, people, shift hours, warnings and unlinked names', () => {
   const pv = String(renderRosterUpload({ state: 'preview', parsed: novRoster, uploads: [], unlinkedNames: ['QUAN'] }));
   assert.match(pv, /Sat 24 Oct – Mon 23 Nov/);
-  assert.match(pv, /A4[^<]*<\/[^>]+>\s*<[^>]+>07:00–15:00/);
+  assert.match(pv, /<td><span class="code-pill" style="--code-bg:#87CEEB;--code-ink:#0F1720">A4<\/span><\/td>\s*<td>07:00–15:00/);
   assert.match(pv, /QUAN is not linked to an account/);
   assert.match(pv, new RegExp(`${novRoster.people.length} people`));
   assert.match(pv, /Save roster/);
@@ -132,4 +132,14 @@ test('Upload flow: a preview owned by user A is dropped for user B, who cannot s
   const seen = flow.forUser('u-b');
   assert.equal(seen.state, 'idle');
   assert.equal(seen.parsed, null);
+});
+
+test('users screen toggles recheck for members only', () => {
+  const mgr = { id: 'u-m', role: 'manager', displayName: 'Mr M', username: 'm', rosterName: 'M' };
+  const mem = { id: 'u-c', role: 'member', displayName: 'Mr C', username: 'c', rosterName: 'C', canRecheck: true };
+  const other = { id: 'u-o', role: 'manager', displayName: 'Mr O', username: 'o', rosterName: 'O' };
+  const out = String(renderUsers({ actor: mgr, users: [mem, other] }));
+  assert.match(out, /Can recheck/);
+  assert.match(out, /data-action="user-recheck" data-id="u-c">Remove recheck</);
+  assert.doesNotMatch(out, /data-action="user-recheck" data-id="u-o"/);
 });

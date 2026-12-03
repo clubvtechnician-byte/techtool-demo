@@ -17,6 +17,22 @@ export function addDays(iso, n) {
   return toIso(parse(iso) + n * DAY_MS);
 }
 
+// Asia/Ho_Chi_Minh is UTC+7 all year (no daylight saving).
+const CLUB_OFFSET_MS = 7 * 3600 * 1000;
+
+// The instant at club midnight that ends the `days`-th calendar day, counting the calendar day
+// of `instantIso` as day one. Pins and recheck windows end here (calendar days, not duty days).
+export function endOfCalendarDays(instantIso, days) {
+  const localDate = toIso(Date.parse(instantIso) + CLUB_OFFSET_MS);
+  return new Date(parse(addDays(localDate, days)) - CLUB_OFFSET_MS).toISOString();
+}
+
+// "Thu 3 Dec, 14:05": an instant in the club's wall clock.
+export function fmtClubStamp(instantIso) {
+  const ms = Date.parse(instantIso) + CLUB_OFFSET_MS;
+  return `${fmtDay(toIso(ms))}, ${fmtTime(Math.floor((((ms % DAY_MS) + DAY_MS) % DAY_MS) / 60000))}`;
+}
+
 export function diffDays(fromIso, toIsoStr) {
   return Math.round((parse(toIsoStr) - parse(fromIso)) / DAY_MS);
 }
