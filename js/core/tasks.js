@@ -1,5 +1,5 @@
 // Tasks: recurrence, overdue scale and heat. Pure logic, ISO 'YYYY-MM-DD' dates.
-import { addDays, diffDays, weekdayOf, fmtDM } from './dates.js';
+import { addDays, diffDays, weekdayOf, fmtDM, dutyDateOf } from './dates.js';
 import { mainShift } from './shift-colors.js';
 
 const MAX_SCALE = 2.5;
@@ -61,20 +61,43 @@ export function latestScheduledOnOrBefore(task, iso) {
   }
 }
 
+// A task's occurrences so far, folded into what the next one depends on: is one open, how many
+// there are, and the last day they cover. A tick covers every missed period up to the duty day it
+// was made on, so a late tick never brings the task straight back overdue (spec: "Tick xong thì
+// tới kỳ kế tiếp mới sinh bản mới").
+function historyByTask(occs) {
+  const map = new Map();
+  for (const o of occs) {
+    let h = map.get(o.taskId);
+    if (!h) { h = { open: false, count: 0, covered: '' }; map.set(o.taskId, h); }
+    h.count += 1;
+    if (o.status === 'open') h.open = true;
+    if (o.dueDate > h.covered) h.covered = o.dueDate;
+    // A tick time the app cannot read adds nothing (its due date still counts).
+    if (o.status === 'done' && !Number.isNaN(Date.parse(o.doneAt))) {
+      const doneDay = dutyDateOf(o.doneAt);
+      if (doneDay > h.covered) h.covered = doneDay;
+    }
+  }
+  return map;
+}
+
+const NO_HISTORY = { open: false, count: 0, covered: '' };
+
 export function occurrencesToCreate(tasks, occs, today) {
   const out = [];
+  const history = historyByTask(occs);
   for (const task of tasks) {
-    const mine = occs.filter(o => o.taskId === task.id);
-    if (mine.some(o => o.status === 'open')) continue;
+    const h = history.get(task.id) ?? NO_HISTORY;
+    if (h.open) continue;
     const latest = latestScheduledOnOrBefore(task, today);
     if (!latest) continue;
     if (task.repeat === 'period') {
       // One occurrence ever: shown from the first day, due on the last.
-      if (mine.length === 0) out.push({ taskId: task.id, dueDate: task.endDate, showFrom: task.startDate });
+      if (h.count === 0) out.push({ taskId: task.id, dueDate: task.endDate, showFrom: task.startDate });
       continue;
     }
-    const lastDue = mine.reduce((max, o) => (o.dueDate > max ? o.dueDate : max), '');
-    if (latest > lastDue) out.push({ taskId: task.id, dueDate: latest });
+    if (latest > h.covered) out.push({ taskId: task.id, dueDate: latest });
   }
   return out;
 }

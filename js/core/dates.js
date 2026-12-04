@@ -27,10 +27,27 @@ export function endOfCalendarDays(instantIso, days) {
   return new Date(parse(addDays(localDate, days)) - CLUB_OFFSET_MS).toISOString();
 }
 
+// The duty day (06:00 -> 06:00, club time) an instant belongs to.
+export function dutyDateOf(instantIso) {
+  return toIso(Date.parse(instantIso) + CLUB_OFFSET_MS - 6 * 3600 * 1000);
+}
+
+// The club's wall clock at an instant (ms since epoch): calendar date and minutes since midnight.
+function wallClockAt(ms) {
+  const local = ms + CLUB_OFFSET_MS;
+  return { date: toIso(local), minutes: Math.floor((((local % DAY_MS) + DAY_MS) % DAY_MS) / 60000) };
+}
+
+// The club's wall clock of an ISO instant, as { date, time: 'HH:MM' }.
+export function clubWallClock(instantIso) {
+  const { date, minutes } = wallClockAt(Date.parse(instantIso));
+  return { date, time: fmtTime(minutes) };
+}
+
 // "Thu 3 Dec, 14:05": an instant in the club's wall clock.
 export function fmtClubStamp(instantIso) {
-  const ms = Date.parse(instantIso) + CLUB_OFFSET_MS;
-  return `${fmtDay(toIso(ms))}, ${fmtTime(Math.floor((((ms % DAY_MS) + DAY_MS) % DAY_MS) / 60000))}`;
+  const { date, time } = clubWallClock(instantIso);
+  return `${fmtDay(date)}, ${time}`;
 }
 
 export function diffDays(fromIso, toIsoStr) {
@@ -72,14 +89,9 @@ export function serialToIso(serial) {
 
 // The club's wall clock now, as { dutyDate, offset }. The duty day runs
 // 06:00 -> 06:00 next day; offset is minutes since 06:00 of dutyDate (0..1439).
+// Plain +7h arithmetic: building an Intl formatter per call was the slowest part of a paint.
 export function dutyNow(instant = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: CLUB_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(instant);
-  const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
-  const minutes = Number(p.hour) * 60 + Number(p.minute);
-  const date = `${p.year}-${p.month}-${p.day}`;
+  const { date, minutes } = wallClockAt(instant.getTime());
   return minutes >= 360
     ? { dutyDate: date, offset: minutes - 360 }
     : { dutyDate: addDays(date, -1), offset: minutes + 1080 };

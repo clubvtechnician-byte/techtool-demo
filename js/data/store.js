@@ -1,7 +1,10 @@
 // Store factory. The UI only ever talks to the object returned here.
 import { safeStorage } from './safe-storage.js';
 import { createBlobDb } from './blob-db.js';
-import { createDemoStore } from './demo-store.js';
+import { createDemoStore, KEY } from './demo-store.js';
+
+// The localStorage key the demo data lives under, so other tabs' saves can be noticed.
+export const DEMO_STORAGE_KEY = KEY;
 
 export function createStore(config = { store: 'demo' }) {
   if (config.store !== 'demo') throw new Error(`Unknown store: ${config.store}`);

@@ -89,3 +89,15 @@ test('roster: a second tap on an own cell is ignored while the request sheet is 
   fail(new Error('offline'));
   await assert.rejects(first, /offline/);
 });
+
+test('held() says whether the shield is up, so a sheet can ignore taps that arrive too soon', () => {
+  const clock = fakeClock();
+  const shield = createTapShield({ ms: 400, now: clock.now });
+  assert.equal(shield.held(), false);
+  shield.hold();
+  assert.equal(shield.held(), true);
+  clock.t += 399;
+  assert.equal(shield.held(), true);
+  clock.t += 1;
+  assert.equal(shield.held(), false);
+});

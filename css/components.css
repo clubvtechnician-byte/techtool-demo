@@ -230,14 +230,16 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 .task[data-heat="1"] { --heat-color: var(--warn); }
 .task[data-heat="1"] .tick { border-color: var(--warn); }
 .task[data-heat="2"] { --heat-color: #FF9A3D; border-color: rgba(255, 154, 61, .45); }
-.task[data-heat="2"] .task-title { text-shadow: 0 0 10px rgba(255, 140, 40, .65), 0 0 2px rgba(255, 140, 40, .6); animation: glow 1.8s ease-in-out infinite alternate; }
+/* Glow and burn repaint the text on every frame, so they run a few rounds and rest; the flame keeps
+   moving (a transform, cheap) so an overdue row still reads as alive. */
+.task[data-heat="2"] .task-title { text-shadow: 0 0 10px rgba(255, 140, 40, .65), 0 0 2px rgba(255, 140, 40, .6); animation: glow 1.8s ease-in-out 8 alternate; }
 .task[data-heat="2"] .tick { border-color: #FF9A3D; }
 .task[data-heat="3"] { border-color: rgba(255, 90, 31, .6); }
 .task[data-heat="3"] .task-title {
   background: linear-gradient(to top, #FF3D00 0%, #FF7A00 35%, #FFB300 60%, #FFF0B3 85%, #FF7A00 100%);
   background-size: 100% 260%; -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent; color: transparent;
-  animation: burn 1.3s ease-in-out infinite alternate;
+  animation: burn 1.3s ease-in-out 8 alternate;
   filter: drop-shadow(0 0 8px rgba(255, 100, 0, .65));
 }
 .task[data-heat="3"] .task-tag { color: #FF8A3D; }
@@ -468,6 +470,13 @@ button.tick::after { content: ''; position: absolute; inset: -8px; }
 .when-range { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .when-range .when-label { min-height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
 .when-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; color-scheme: dark; }
+/* Phones without showPicker: the date input lies, invisible, over its label and takes the tap. 16px
+   text stops iOS zooming in when it gets focus. */
+.when-pick { position: relative; display: grid; min-width: 0; align-self: stretch; }
+.when-pick .when-over {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0;
+  opacity: 0; font-size: 16px; color-scheme: dark;
+}
 .when-summary { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 14px; }
 .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .inline select { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; font-size: 16px; min-height: 44px; }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CLUB_TZ, dutyNow, addDays, diffDays, weekdayOf, fmtDay, fmtDayLong, fmtDM, fmtTime, monthDates, serialToIso,
+  CLUB_TZ, dutyNow, dutyDateOf, addDays, diffDays, weekdayOf, fmtDay, fmtDayLong, fmtDM, fmtTime, monthDates, serialToIso,
 } from '../../js/core/dates.js';
 
 test('club time zone', () => {
@@ -31,8 +31,32 @@ test('date arithmetic', () => {
   assert.equal(weekdayOf('2026-11-20'), 5);
 });
 
+test('dutyDateOf: the duty day of an instant turns at 06:00 club time', () => {
+  assert.equal(dutyDateOf('2026-11-24T22:59:00Z'), '2026-11-24'); // 05:59 on 25 Nov at the club
+  assert.equal(dutyDateOf('2026-11-24T23:00:00Z'), '2026-11-25'); // 06:00 on 25 Nov
+  assert.equal(dutyDateOf('2026-12-31T23:30:00Z'), '2027-01-01');
+});
+
 test('monthDates and serialToIso', () => {
   assert.equal(monthDates(2026, 11).length, 30);
   assert.equal(monthDates(2026, 11)[0], '2026-11-01');
   assert.equal(serialToIso(46319), '2026-10-24');
+});
+
+test('dutyNow agrees with the club time zone across the year, without building a formatter', () => {
+  const viaIntl = (instant) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+      timeZone: CLUB_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(instant).map(x => [x.type, x.value]));
+    const minutes = Number(p.hour) * 60 + Number(p.minute);
+    const date = `${p.year}-${p.month}-${p.day}`;
+    return minutes >= 360 ? { dutyDate: date, offset: minutes - 360 } : { dutyDate: addDays(date, -1), offset: minutes + 1080 };
+  };
+  const instants = Array.from({ length: 2000 }, (_, i) => new Date(Date.UTC(2026, 0, 1) + i * 4.38 * 3600 * 1000 + i * 7919));
+  const expected = instants.map(viaIntl);
+  const RealFormat = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = function NoFormatter() { throw new Error('dutyNow built a formatter'); };
+  try {
+    instants.forEach((instant, i) => assert.deepEqual(dutyNow(instant), expected[i], instant.toISOString()));
+  } finally { Intl.DateTimeFormat = RealFormat; }
 });

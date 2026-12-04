@@ -29,3 +29,26 @@ test('only my own name is teal on the roster', () => {
 test('no color-mix, which older Safari drops', () => {
   assert.doesNotMatch(css, /color-mix\(/);
 });
+
+test('the overdue glow and burn stop after a few rounds; only the flame keeps moving', () => {
+  assert.doesNotMatch(rule('.task[data-heat="2"] .task-title') ?? '', /infinite/);
+  assert.doesNotMatch(css.slice(css.indexOf('.task[data-heat="3"] .task-title {'), css.indexOf('.task[data-heat="3"] .task-tag')), /infinite/);
+  assert.match(rule('.flame') ?? '', /infinite/);
+});
+
+test('a date input laid over its label covers the whole label and cannot be seen', () => {
+  const box = rule('.when-pick') ?? '';
+  assert.match(box, /position:\s*relative/);
+  assert.match(box, /align-self:\s*stretch/); // as tall as its row, so the whole row takes the tap
+  // Two classes, so it outranks ".field input" (padding, border, min-height: 44px).
+  const r = rule('.when-pick .when-over');
+  assert.ok(r, 'rule missing');
+  assert.match(r, /position:\s*absolute/);
+  assert.match(r, /top:\s*0/);
+  assert.match(r, /left:\s*0/);
+  assert.match(r, /width:\s*100%/);
+  assert.match(r, /height:\s*100%/);
+  assert.match(r, /opacity:\s*0/);
+  assert.match(r, /min-height:\s*0/);
+  assert.doesNotMatch(r, /inset|pointer-events:\s*none/);
+});

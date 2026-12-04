@@ -7,7 +7,7 @@ import { isLeave } from '../../core/shifts.js';
 import { can } from '../../core/permissions.js';
 import { openRequestSheet } from './request-sheet.js';
 import { createTapShield } from '../tap-shield.js';
-import { CLUB_TZ, addDays, fmtDay, fmtTime, weekdayOf } from '../../core/dates.js';
+import { addDays, fmtClubStamp, fmtDay, weekdayOf } from '../../core/dates.js';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -16,12 +16,7 @@ const pad = n => String(n).padStart(2, '0');
 
 // "Updated Sat 28 Nov, 14:05 by BINH", in the club's wall clock.
 export function updatedLine({ uploadedAt, uploadedBy }) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: CLUB_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(uploadedAt));
-  const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
-  return `Updated ${fmtDay(`${p.year}-${p.month}-${p.day}`)}, ${fmtTime(Number(p.hour) * 60 + Number(p.minute))} by ${uploadedBy}`;
+  return `Updated ${fmtClubStamp(uploadedAt)} by ${uploadedBy}`;
 }
 
 const dayHref = (iso, today) => (iso === today ? '#/roster/day' : `#/roster/day/${iso}`);

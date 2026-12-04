@@ -1,7 +1,7 @@
 // Demo Store: all state is one JSON document in storage; photos live in a BlobDb.
 // Every method is async so a PocketBase-backed store can replace this one.
 import { buildSeed as defaultSeed } from './seed.js';
-import { dutyNow } from '../core/dates.js';
+import { addDays, dutyDateOf, dutyNow } from '../core/dates.js';
 import { can } from '../core/permissions.js';
 import { validateTool } from '../core/tools.js';
 import { codeOn, upsertPeriod } from '../core/roster-merge.js';
@@ -16,44 +16,135 @@ import { DEFAULT_PIN, pinnedUntil, isPinned, needsPopup } from '../core/announce
 import { validateRequest, refreshApplied } from '../core/requests.js';
 import { uuid } from './uuid.js';
 
-const KEY = 'techtool.demo.v1';
+export const KEY = 'techtool.demo.v1';
 const MAX_PHOTOS = 4;
 const FLOOR_DONE_MS = 7 * 24 * 3600 * 1000;
+const KEEP_DAYS = 90;
 const NOT_ALLOWED = 'Not allowed';
 
 const denied = () => new Error(NOT_ALLOWED);
 const publicUser = ({ password, ...rest }) => rest;
 const newestFirst = list => [...list].reverse();
 const byId = (list, id) => list.find(x => x.id === id);
+// One id -> task map per parsed state, so per-occurrence lookups stay cheap as tasks pile up.
+const taskMaps = new WeakMap();
+const tasksById = (s) => {
+  let m = taskMaps.get(s.tasks);
+  if (!m) { m = new Map(s.tasks.map(t => [t.id, t])); taskMaps.set(s.tasks, m); }
+  return m;
+};
 
 export function createDemoStore({ storage, blobs, now = () => new Date(), seed = defaultSeed }) {
   const listeners = new Set();
   let queue = Promise.resolve();
 
   const today = () => dutyNow(now()).dutyDate;
-  const save = s => storage.setItem(KEY, JSON.stringify(s));
+  // Reads share one parsed copy of the state until the stored string changes (another tab, or a
+  // write here); writes always parse their own copy, so nothing a caller does to a read result is
+  // ever saved.
+  let cache = { raw: null, state: null };
+  // True while the last save did not fit in storage and lives only in memory (lost on reload).
+  let full = false;
+  const save = (s) => {
+    full = storage.setItem(KEY, JSON.stringify(s)) === false && !!storage.persistent;
+    cache = { raw: null, state: null };
+  };
+  // The lists every saved state has had since the first version. Newer lists (notifications,
+  // announcements, projects) may be missing from older saves and are read with `?? []`.
+  const CORE_LISTS = ['users', 'periods', 'uploads', 'tasks', 'occs', 'reports', 'machines', 'logs', 'tools', 'requests'];
+  const wellFormed = s => !!s && typeof s === 'object' && CORE_LISTS.every(k => Array.isArray(s[k]));
   function load() {
     try {
       const raw = storage.getItem(KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (wellFormed(s)) return s;
+      }
     } catch { /* corrupt state: rebuild below */ }
     const fresh = seed(today(), now());
     save(fresh);
     return fresh;
   }
+  function loadForRead() {
+    let raw = null;
+    try { raw = storage.getItem(KEY); } catch { /* treated as missing */ }
+    if (raw !== null && raw === cache.raw) return cache.state;
+    const state = load();
+    try { raw = storage.getItem(KEY); } catch { raw = null; }
+    cache = { raw, state };
+    return state;
+  }
+  // A malformed saved state (users not a list) means nobody is logged in, so Reset can still run.
   const actorOf = s => {
-    const u = s.session && byId(s.users, s.session);
+    const u = s.session && Array.isArray(s.users) && byId(s.users, s.session);
     return u && u.active ? u : null;
   };
+  const listOf = value => (Array.isArray(value) ? value : []);
+  // Every photo the state points at. Service logs share their photos with their report.
+  const photoKeysOf = s => [...listOf(s.reports), ...listOf(s.logs), ...listOf(s.announcements)].flatMap(x => listOf(x?.photos));
+
+  // Once per duty day the first write drops what is older than KEEP_DAYS and no longer needed, so the
+  // saved state stays well inside the browser's storage limit. Returns the photos nothing uses now;
+  // they are deleted once the pruned state is saved.
+  function prune(s) {
+    const cutoff = addDays(today(), -KEEP_DAYS);
+    const nowIso = now().toISOString();
+    const before = new Set(photoKeysOf(s));
+    // An unreadable time counts as recent: it stays, and never stops the rest of the pruning.
+    const old = iso => !Number.isNaN(Date.parse(iso)) && dutyDateOf(iso) < cutoff;
+    const doneLongAgo = o => o.status === 'done' && old(o.doneAt) && o.dueDate < cutoff;
+    const occsOf = new Map();
+    for (const o of s.occs) {
+      if (!occsOf.has(o.taskId)) occsOf.set(o.taskId, []);
+      occsOf.get(o.taskId).push(o);
+    }
+    // One-off tasks and Floor tickets done before the cutoff go together with their occurrences, so
+    // a task without occurrences never comes back as new.
+    const finished = new Set(s.tasks
+      .filter(t => (t.repeat === 'none' || t.assignType === 'ticket') && (occsOf.get(t.id) ?? []).length > 0
+        && occsOf.get(t.id).every(doneLongAgo))
+      .map(t => t.id));
+    s.tasks = s.tasks.filter(t => !finished.has(t.id));
+    // Other old done occurrences go too, except each remaining task's newest: it records how far the
+    // task has been done, which decides when the next one is due.
+    const live = new Set(s.tasks.map(t => t.id));
+    const newest = new Map();
+    for (const o of s.occs) {
+      const n = newest.get(o.taskId);
+      if (!n || o.dueDate > n.dueDate) newest.set(o.taskId, o);
+    }
+    s.occs = s.occs.filter(o => !finished.has(o.taskId)
+      && !(doneLongAgo(o) && !(live.has(o.taskId) && newest.get(o.taskId) === o)));
+    s.reports = s.reports.filter(r => !(r.dutyDate < cutoff));
+    s.requests = s.requests.filter(r => r.status === 'pending' || !listOf(r.days).every(d => d.date < cutoff));
+    s.announcements = listOf(s.announcements).filter(a => isPinned(a, nowIso) || !old(a.createdAt));
+    // Each machine keeps its last service: the Maintenance page and rechecks read it.
+    const lastLog = new Map();
+    for (const l of s.logs) {
+      const n = lastLog.get(l.machineId);
+      if (!n || l.at > n.at) lastLog.set(l.machineId, l);
+    }
+    s.logs = s.logs.filter(l => !old(l.at) || lastLog.get(l.machineId) === l);
+    s.prunedOn = today();
+    const after = new Set(photoKeysOf(s));
+    return [...before].filter(k => !after.has(k));
+  }
 
   // Writes run one at a time, so read-modify-write cycles never interleave.
   function write(fn, { auth = true, notify = true } = {}) {
     const run = async () => {
-      const s = load();
+      let s = load();
+      let unused = [];
+      if (s.prunedOn !== today()) {
+        // Pruning must never block a write (Reset and login included). If a damaged save trips it,
+        // go on with the state as saved, nothing half pruned, and try again the next duty day.
+        try { unused = prune(s); } catch { s = load(); s.prunedOn = today(); }
+      }
       const actor = actorOf(s);
       if (auth && !actor) throw denied();
       const result = await fn(s, actor);
       save(s);
+      if (unused.length) await dropPhotos(unused).catch(() => {});
       return result;
     };
     const p = queue.then(run);
@@ -63,7 +154,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       return result;
     });
   }
-  const read = async fn => fn(load());
+  const read = async fn => fn(loadForRead());
   const need = (actor, action, target) => { if (!can(actor, action, target)) throw denied(); };
 
   const putPhotos = async photos => {
@@ -76,6 +167,23 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     return keys;
   };
   const dropPhotos = keys => Promise.all((keys || []).map(k => blobs.del(k)));
+  // Photos are saved before the write, never inside it: a write keeps the state it loaded until it
+  // saves, so waiting on photos there would overwrite whatever another tab saved meanwhile. When the
+  // write fails, its new photos are taken away again. fn gets the photo keys as a third argument.
+  async function writeWithPhotos(photos, fn) {
+    if (photos.length > MAX_PHOTOS) throw new Error('Up to 4 photos');
+    const keys = await putPhotos(photos);
+    try {
+      return await write((s, me) => fn(s, me, keys));
+    } catch (err) {
+      await dropPhotos(keys).catch(() => {});
+      throw err;
+    }
+  }
+  // For writes that stop using photos: they return the keys, which are deleted once the state is saved.
+  const thenDrop = async (writing) => {
+    await dropPhotos(await writing).catch(() => {});
+  };
 
   // One notification per recipient, written in the same save as the event that causes it.
   // Older saved state may have no list yet; notifications older than 30 days are dropped.
@@ -91,12 +199,17 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
   const myNotes = (s, me) => (s.notifications ?? []).filter(n => n.recipient === me.id);
 
   // Today's occurrences of repeating tasks are made when first listed. createdAt is when the Floor
-  // was first asked about one (spec 7.8, the "Tech asks" news).
-  const addFreshOccurrences = () => write((s) => {
-    const fresh = occurrencesToCreate(s.tasks, s.occs, today());
-    const at = now().toISOString();
-    for (const o of fresh) s.occs.push({ id: uuid(), ...o, status: 'open', doneBy: null, doneAt: null, createdAt: at });
-  }, { auth: false, notify: false });
+  // was first asked about one (spec 7.8, the "Tech asks" news). Most listings find nothing new, so
+  // the check is a read and the state is only saved when there is something to add.
+  const addFreshOccurrences = async () => {
+    const due = await read(s => occurrencesToCreate(s.tasks, s.occs, today()).length);
+    if (!due) return;
+    await write((s) => {
+      const fresh = occurrencesToCreate(s.tasks, s.occs, today());
+      const at = now().toISOString();
+      for (const o of fresh) s.occs.push({ id: uuid(), ...o, status: 'open', doneBy: null, doneAt: null, createdAt: at });
+    }, { auth: false, notify: false });
+  };
 
   // @ mentions in a report: the people named and everyone in the main shifts named, on the
   // report's duty day. rep.notified remembers who was told, so an edit only tells newcomers.
@@ -200,7 +313,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
         items: s.occs
           // A period task's single occurrence shows from its first day, though it is due on its last.
           .filter(o => o.status === 'open' && (o.showFrom ?? o.dueDate) <= date)
-          .map(occ => ({ task: byId(s.tasks, occ.taskId), occ }))
+          .map(occ => ({ task: tasksById(s).get(occ.taskId), occ }))
           .filter(x => x.task),
         // Maintenance lines carry their machine number and the latest recheck of their lot.
         reports: newestFirst(s.reports.filter(r => r.dutyDate === date)).map(r => (r.kind === 'service'
@@ -244,18 +357,24 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       return { id: task.id };
     }, { auth: false }),
     // For the public page: ticket fields only, newest first; never anything else of the app.
-    listTickets: () => read(s => s.tasks
-      .filter(t => t.assignType === 'ticket')
-      .sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : a.submittedAt > b.submittedAt ? -1 : 0))
-      .map((t) => {
-        const occ = s.occs.find(o => o.taskId === t.id);
-        const done = occ?.status === 'done';
-        return {
-          id: t.id, text: t.note, submittedAt: t.submittedAt, status: done ? 'done' : 'open',
-          doneByName: done ? (byId(s.users, occ.doneBy)?.displayName ?? null) : null,
-          doneAt: done ? occ.doneAt : null,
-        };
-      })),
+    // Tickets done more than a week ago are left out: the page and its news strip never show them.
+    listTickets: () => read((s) => {
+      const since = new Date(now().getTime() - FLOOR_DONE_MS).toISOString();
+      const occOf = new Map(s.occs.map(o => [o.taskId, o]));
+      return s.tasks
+        .filter(t => t.assignType === 'ticket')
+        .sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : a.submittedAt > b.submittedAt ? -1 : 0))
+        .flatMap((t) => {
+          const occ = occOf.get(t.id);
+          const done = occ?.status === 'done';
+          if (done && !(occ.doneAt && occ.doneAt >= since)) return [];
+          return [{
+            id: t.id, text: t.note, submittedAt: t.submittedAt, status: done ? 'done' : 'open',
+            doneByName: done ? (byId(s.users, occ.doneBy)?.displayName ?? null) : null,
+            doneAt: done ? occ.doneAt : null,
+          }];
+        });
+    }),
     // For the Floor page: shared tasks only, as the Board shows them today plus those done in the last
     // week (the page lists today's; its news strip needs the rest, e.g. one done on last night's shift).
     // Exactly these fields; never priority, maker, assignee or anything else internal.
@@ -264,9 +383,10 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       return read((s) => {
         const date = today();
         const since = new Date(now().getTime() - FLOOR_DONE_MS).toISOString();
+        const shared = new Map(s.tasks.filter(t => t.shareToFloor).map(t => [t.id, t]));
         return s.occs.flatMap((occ) => {
-          const task = byId(s.tasks, occ.taskId);
-          if (!task?.shareToFloor) return [];
+          const task = shared.get(occ.taskId);
+          if (!task) return [];
           const done = occ.status === 'done';
           const visible = done
             ? !!occ.doneAt && occ.doneAt >= since
@@ -364,14 +484,13 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     }),
 
     // ---- Announcements ----
-    createAnnouncement: ({ title, text = '', photos = [], pinDays = DEFAULT_PIN }) => write(async (s, me) => {
+    createAnnouncement: ({ title, text = '', photos = [], pinDays = DEFAULT_PIN }) => writeWithPhotos(photos, (s, me, keys) => {
       const t = String(title ?? '').trim();
       if (!t) throw new Error('Give it a title.');
-      if (photos.length > MAX_PHOTOS) throw new Error('Up to 4 photos');
       const at = now().toISOString();
       const a = {
         id: uuid(), author: me.id, authorName: me.rosterName, title: t, text: String(text ?? '').trim(),
-        photos: await putPhotos(photos), createdAt: at, pinnedUntil: pinnedUntil(at, Number(pinDays) || 0),
+        photos: keys, createdAt: at, pinnedUntil: pinnedUntil(at, Number(pinDays) || 0),
         readBy: [],
       };
       s.announcements = [...(s.announcements ?? []), a];
@@ -420,13 +539,13 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       a.text = String(text ?? '').trim();
       return a;
     }),
-    deleteAnnouncement: id => write(async (s, me) => {
+    deleteAnnouncement: id => thenDrop(write((s, me) => {
       const a = (s.announcements ?? []).find(x => x.id === id);
       if (!a) throw denied();
       need(me, 'content.edit', { ownerId: a.author });
       s.announcements = s.announcements.filter(x => x.id !== id);
-      await dropPhotos(a.photos);
-    }),
+      return a.photos;
+    })),
 
     // ---- Notifications ----
     listNotifications: () => read(s => {
@@ -463,6 +582,10 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     untick: occId => write((s, me) => {
       const occ = byId(s.occs, occId);
       if (!occ) throw new Error('Task not found.');
+      // Undo pressed twice, or in two places: the first one already reopened it.
+      if (occ.status !== 'done') return occ;
+      // Reopening it would put a task nobody can see or delete back among the open ones.
+      if (!byId(s.tasks, occ.taskId)) throw new Error('This task was deleted.');
       need(me, 'task.untick', { doneBy: occ.doneBy });
       occ.status = 'open';
       occ.doneBy = null;
@@ -478,13 +601,12 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       s.occs = s.occs.filter(o => !(o.taskId === id && o.status === 'open'));
     }),
 
-    createReport: ({ text, photos = [] }) => write(async (s, me) => {
-      if (photos.length > MAX_PHOTOS) throw new Error('Up to 4 photos');
+    createReport: ({ text, photos = [] }) => writeWithPhotos(photos, (s, me, keys) => {
       const body = String(text ?? '').trim();
       if (!body && photos.length === 0) throw new Error('Write something or add a photo.');
       const rep = {
         id: uuid(), kind: 'note', author: me.id, authorName: me.rosterName, text: body,
-        photos: await putPhotos(photos), dutyDate: today(), createdAt: now().toISOString(),
+        photos: keys, dutyDate: today(), createdAt: now().toISOString(),
       };
       s.reports.push(rep);
       notifyMentions(s, me, rep);
@@ -498,29 +620,34 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       notifyMentions(s, me, rep);
       return rep;
     }),
-    deleteReport: id => write(async (s, me) => {
+    deleteReport: id => thenDrop(write((s, me) => {
       const rep = byId(s.reports, id);
       if (!rep || rep.kind !== 'note') throw denied();
       need(me, 'content.edit', { ownerId: rep.author });
       s.reports = s.reports.filter(r => r.id !== id);
-      await dropPhotos(rep.photos);
-    }),
+      return rep.photos;
+    })),
     photoUrl: async key => {
       const blob = await blobs.get(key);
       return blob ? URL.createObjectURL(blob) : null;
     },
 
     // ---- Machines ----
-    listMachines: () => read(s => [...s.machines]
-      .sort((a, b) => a.number - b.number)
-      .map(machine => {
-        let last = null;
-        for (const l of s.logs) {
-          if (l.machineId === machine.id && (!last || l.at >= last.at)) last = l;
-        }
-        const again = againOf(s.logs.filter(l => l.machineId === machine.id));
-        return { machine, last: last ? { at: last.at, byName: last.byName, review: last.review ?? null } : null, again };
-      })),
+    listMachines: () => read((s) => {
+      const logsOf = new Map();
+      for (const l of s.logs) {
+        if (!logsOf.has(l.machineId)) logsOf.set(l.machineId, []);
+        logsOf.get(l.machineId).push(l);
+      }
+      return [...s.machines]
+        .sort((a, b) => a.number - b.number)
+        .map((machine) => {
+          const logs = logsOf.get(machine.id) ?? [];
+          let last = null;
+          for (const l of logs) if (!last || l.at >= last.at) last = l;
+          return { machine, last: last ? { at: last.at, byName: last.byName, review: last.review ?? null } : null, again: againOf(logs) };
+        });
+    }),
     // Rechecking a Done: Approve, or Again with a comment (the doer is told). Any rechecker may
     // overwrite an earlier result while the lot is still within its window.
     reviewService: (logId, { result, comment = '' }) => write((s, me) => {
@@ -551,11 +678,9 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
         .map(log => ({ machine: byId(s.machines, log.machineId), log }))
         .filter(x => x.machine));
     }),
-    logService: (machineId, { note = '', photos = [] } = {}) => write(async (s, me) => {
+    logService: (machineId, { note = '', photos = [] } = {}) => writeWithPhotos(photos, (s, me, keys) => {
       const machine = byId(s.machines, machineId);
       if (!machine) throw new Error('Machine not found.');
-      if (photos.length > MAX_PHOTOS) throw new Error('Up to 4 photos');
-      const keys = await putPhotos(photos);
       const at = now().toISOString();
       const log = { id: uuid(), machineId, by: me.id, byName: me.rosterName, at, note: String(note).trim(), photos: keys };
       s.logs.push(log);
@@ -572,16 +697,16 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       });
       return log;
     }),
-    undoService: logId => write(async (s, me) => {
+    undoService: logId => thenDrop(write((s, me) => {
       const log = byId(s.logs, logId);
-      if (!log) return;
+      if (!log) return [];
       need(me, 'content.edit', { ownerId: log.by });
       // Once rechecked, only a manager or the admin may take a Done back, so a result is never lost quietly.
       if (log.review && me.role !== 'manager' && me.role !== 'admin') throw denied();
       s.logs = s.logs.filter(l => l.id !== logId);
       s.reports = s.reports.filter(r => r.logId !== logId);
-      await dropPhotos(log.photos);
-    }),
+      return log.photos;
+    })),
     machineHistory: id => read(s => newestFirst(s.logs.filter(l => l.machineId === id))),
     addMachine: number => write((s, me) => {
       need(me, 'machines.manage');
@@ -662,12 +787,13 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    resetDemo: () => write(async s => {
-      await dropPhotos((s.reports || []).flatMap(r => r.photos || []));
+    resetDemo: () => thenDrop(write((s) => {
+      const photos = [...new Set(photoKeysOf(s))];
       Object.keys(s).forEach(k => delete s[k]);
       Object.assign(s, seed(today(), now()));
-    }, { auth: false }),
-    info: () => ({ persistent: !!storage.persistent }),
+      return photos;
+    }, { auth: false })),
+    info: () => ({ persistent: !!storage.persistent, full }),
   };
   return store;
 }

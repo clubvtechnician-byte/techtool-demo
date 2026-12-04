@@ -67,6 +67,37 @@ test('occurrencesToCreate keeps at most one open occurrence per task', () => {
   assert.deepEqual(occurrencesToCreate([weeklyFri], [], '2026-11-04'), []);
 });
 
+// Spec: "Tick xong thì tới kỳ kế tiếp mới sinh bản mới". A late tick covers every missed period up to the
+// duty day it was ticked on; the next copy is the first scheduled day after that.
+// 2026-11-24T02:00:00Z is 09:00 on Tue 24 Nov at the club.
+test('a weekly task ticked late waits for its next scheduled day', () => {
+  const done = [{ id: 'o1', taskId: 't1', dueDate: '2026-11-13', status: 'done', doneAt: '2026-11-24T02:00:00Z' }];
+  assert.deepEqual(occurrencesToCreate([weeklyFri], done, '2026-11-24'), []);
+  assert.deepEqual(occurrencesToCreate([weeklyFri], done, '2026-11-26'), []);
+  assert.deepEqual(occurrencesToCreate([weeklyFri], done, '2026-11-27'), [{ taskId: 't1', dueDate: '2026-11-27' }]);
+});
+
+test('a daily task ticked late comes back tomorrow, not today', () => {
+  const daily = { id: 'd1', repeat: 'daily', startDate: '2026-11-01' };
+  const done = [{ id: 'o1', taskId: 'd1', dueDate: '2026-11-20', status: 'done', doneAt: '2026-11-24T02:00:00Z' }];
+  assert.deepEqual(occurrencesToCreate([daily], done, '2026-11-24'), []);
+  assert.deepEqual(occurrencesToCreate([daily], done, '2026-11-25'), [{ taskId: 'd1', dueDate: '2026-11-25' }]);
+});
+
+test('a monthly task ticked late waits for next month\'s day', () => {
+  const monthly = { id: 'm1', repeat: 'monthly', repeatDay: 10, startDate: '2026-10-01' };
+  const done = [{ id: 'o1', taskId: 'm1', dueDate: '2026-10-10', status: 'done', doneAt: '2026-11-24T02:00:00Z' }];
+  assert.deepEqual(occurrencesToCreate([monthly], done, '2026-11-24'), []);
+  assert.deepEqual(occurrencesToCreate([monthly], done, '2026-12-10'), [{ taskId: 'm1', dueDate: '2026-12-10' }]);
+});
+
+test('a tick on the night shift counts for the duty day it belongs to', () => {
+  const daily = { id: 'd1', repeat: 'daily', startDate: '2026-11-01' };
+  // 04:00 on Wed 25 Nov at the club is still the duty day of Tue 24.
+  const done = [{ id: 'o1', taskId: 'd1', dueDate: '2026-11-24', status: 'done', doneAt: '2026-11-24T21:00:00Z' }];
+  assert.deepEqual(occurrencesToCreate([daily], done, '2026-11-25'), [{ taskId: 'd1', dueDate: '2026-11-25' }]);
+});
+
 test('a none task yields exactly one occurrence ever', () => {
   const t = { id: 'n1', repeat: 'none', startDate: '2026-11-10' };
   assert.deepEqual(occurrencesToCreate([t], [], '2026-11-09'), []);

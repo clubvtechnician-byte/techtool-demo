@@ -3,19 +3,13 @@ import { html, mount, delegate } from '../dom.js';
 import { openSheet, toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { recheckOptions } from '../../core/recheck.js';
-import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
+import { fmtClubStamp } from '../../core/dates.js';
 import { renderPhotoPicker, bindPhotoPicker, revokePhotos, compressPhotos } from '../photo-picker.js';
 import { createPhotoUrlCache } from '../photo-urls.js';
 import { createTapShield } from '../tap-shield.js';
 import { openPhotoViewer } from './photo-viewer.js';
 
-// Club wall-clock date and time of an ISO instant.
-function wallClock(iso) {
-  const { dutyDate, offset } = dutyNow(new Date(iso));
-  const minutes = offset + 360;
-  return { date: minutes >= 1440 ? addDays(dutyDate, 1) : dutyDate, time: fmtTime(minutes % 1440) };
-}
-const stamp = (iso) => { const w = wallClock(iso); return `${fmtDay(w.date)}, ${w.time}`; };
+const stamp = fmtClubStamp;
 
 // Never serviced first, then the oldest service first; ties by machine number.
 // `today` is part of the agreed signature; the order does not depend on it.
@@ -92,9 +86,8 @@ export function renderMachineHistory({ number, logs, photoUrls = {}, canManage, 
   return html`<div class="sheet-body">
     <h2>Machine #${number}</h2>
     ${ordered.length ? html`<ul class="history-list">${ordered.map((log) => {
-      const w = wallClock(log.at);
       return html`<li class="history-row">
-        <div class="report-head"><b>${log.byName}</b> <time>${fmtDay(w.date)}, ${w.time}</time></div>
+        <div class="report-head"><b>${log.byName}</b> <time>${stamp(log.at)}</time></div>
         ${log.note ? html`<p class="report-body">${log.note}</p>` : ''}
         ${(log.photos || []).some(k => photoUrls[k]) ? html`<div class="report-photos">${log.photos.map(k => photoUrls[k]
           ? html`<img src="${photoUrls[k]}" alt="Service photo" data-action="photo-open" data-key="${k}">` : '')}</div>` : ''}
@@ -217,7 +210,6 @@ async function openHistorySheet(ctx, machine) {
 // What the last render showed, so handlers can look machines up and re-filter.
 let latest = { rows: [], today: '', toRecheck: null };
 let query = '';
-let searchSeq = 0;
 let recheckOnly = false;
 
 const mayRecheck = s => s.role === 'manager' || s.role === 'admin' || s.canRecheck === true;
@@ -241,14 +233,11 @@ function handlers(ctx) {
       'machine-history': (el) => { const m = findMachine(el.dataset.id); if (m) openHistorySheet(ctx, m); },
       'recheck-filter': () => { recheckOnly = !recheckOnly; ctx.refresh(); },
     },
-    // Typing repaints only the list, so the field keeps its caret and focus.
+    // Typing repaints only the list, so the field keeps its caret and focus. It filters the rows the
+    // page already has; the page itself refreshes them after every change.
     input: {
-      search: async (el) => {
+      search: (el) => {
         query = el.value;
-        const seq = ++searchSeq;
-        const rows = await ctx.store.listMachines();
-        if (seq !== searchSeq) return;
-        latest = { ...latest, rows, today: ctx.today };
         const list = document.querySelector('[data-role="machine-list"]');
         if (list) mount(list, renderMachineList({ rows: visibleRows(), query, today: ctx.today }));
       },

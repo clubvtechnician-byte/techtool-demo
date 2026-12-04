@@ -192,3 +192,25 @@ test('a double submit creates exactly one task', async () => {
   assert.deepEqual(await first, { ok: true });
   assert.equal(calls, 1);
 });
+
+test('on phones without showPicker the date inputs lie over their labels, so a tap opens the date wheel', () => {
+  const f = String(renderTaskForm({ draft: {}, users, today: T, overlayDates: true }));
+  const inputs = f.match(/<input type="date"[^>]*>/g) || [];
+  assert.equal(inputs.length, 3);
+  for (const i of inputs) {
+    assert.match(i, /class="when-over"/);
+    assert.doesNotMatch(i, /tabindex="-1"|aria-hidden/);
+  }
+  // Each one shares a box with the label it covers; a tap on it never reaches the mode switch,
+  // whose repaint would replace the input while its date wheel is open.
+  for (const [action, name] of [['when-date', 'whenDate'], ['when-from', 'whenFrom'], ['when-to', 'whenTo']]) {
+    assert.match(f, new RegExp(`<span class="when-pick" data-action="when-native"><button[^>]*data-action="${action}"[^>]*>[^<]*</button><input type="date" class="when-over" name="${name}"`));
+  }
+});
+
+test('where showPicker exists the date inputs stay hidden and the labels open them', () => {
+  const f = String(renderTaskForm({ draft: {}, users, today: T }));
+  const inputs = f.match(/<input type="date"[^>]*>/g) || [];
+  assert.equal(inputs.length, 3);
+  for (const i of inputs) assert.match(i, /class="when-hidden"[^>]*tabindex="-1" aria-hidden="true"/);
+});

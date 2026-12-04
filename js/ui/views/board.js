@@ -162,7 +162,7 @@ const assignedTo = (task, usersById) => {
   return `${mains.length === 1 ? 'Shift' : 'Shifts'} ${mains.join(', ')}`;
 };
 
-function taskSheet(task, occ, ctx, onDelete) {
+export function taskSheet(task, occ, ctx, onDelete) {
   const canDelete = can(ctx.actor, 'content.edit', { ownerId: task.createdBy });
   const flag = floorFlag(task, occ, ctx.nowIso ?? new Date().toISOString());
   const sheet = openSheet(html`
@@ -232,9 +232,12 @@ async function renderBoardView(ctx, params) {
   const { store, session } = ctx;
   watchWide(ctx.refresh);
   const date = params?.iso && ISO.test(params.iso) && params.iso <= ctx.today ? params.iso : ctx.today;
-  const [{ reports }, { items }, users, periods] = await Promise.all([
-    store.listBoard(date), store.listBoard(ctx.today), store.listUsers(), store.listPeriods(),
+  // Reports come from the viewed day; tasks are always today's. On today's Board one read does both.
+  const [dayBoard, todayBoard, users, periods] = await Promise.all([
+    store.listBoard(date), date === ctx.today ? null : store.listBoard(ctx.today), store.listUsers(), store.listPeriods(),
   ]);
+  const { reports } = dayBoard;
+  const { items } = todayBoard ?? dayBoard;
   const usersById = Object.fromEntries(users.map(u => [u.id, u]));
   const vmCtx = {
     actor: session, userId: session.id, myCode: codeOn(periods, session.rosterName, ctx.today),

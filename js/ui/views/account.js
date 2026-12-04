@@ -4,12 +4,14 @@ import { openSheet, toast } from '../sheet.js';
 import { codeOn, shiftCodesOn } from '../../core/roster-merge.js';
 import { findShift, fmtRange, isLeave } from '../../core/shifts.js';
 import { myTodo } from '../../core/tasks.js';
-import { renderTask } from './board.js';
+import { renderTask, taskSheet } from './board.js';
 import { renderProjects, projectHandlers } from './projects.js';
 import { createTapShield } from '../tap-shield.js';
 
 // A tick repaints the list, so a double tap must not tick the row that moves up.
 const todoShield = createTapShield();
+// The to-do as last painted, so a tap on a task title can open its details.
+let latestTodo = { items: [], ctx: null };
 
 // "A4 07:00–15:00", "Off (AL)" or "—" for the person's code on a day.
 export function todayShiftText(periods, rosterName, iso) {
@@ -112,6 +114,7 @@ async function render(ctx) {
     usersById: Object.fromEntries(users.map(u => [u.id, u])),
   };
   const todo = { items: myTodo(board.items, todoCtx), ctx: todoCtx };
+  latestTodo = todo;
   const projects = await ctx.store.listProjects(user.id);
   return renderAccount({ user, shift: todayShiftText(periods, user.rosterName, ctx.today), todo, projects });
 }
@@ -129,6 +132,11 @@ function handlers(ctx) {
           toast('Done', { actionLabel: 'Undo', onAction: () => ctx.store.untick(occId).catch(err => toast(err.message)) });
         } catch (err) { toast(err.message || 'Something went wrong'); }
       }),
+      'task-open': (el) => {
+        const found = latestTodo.items.find(i => i.occ.id === el.dataset.occ);
+        if (!found) return;
+        taskSheet(found.task, found.occ, latestTodo.ctx, task => ctx.store.deleteTask(task.id).catch(err => toast(err.message || 'Something went wrong')));
+      },
       'demo-reset': () => confirmReset(ctx),
     },
     submit: {

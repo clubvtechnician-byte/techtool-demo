@@ -1,5 +1,6 @@
-// localStorage wrapper that never throws: when storage is missing, blocked or full,
-// values live in an in-memory Map and `persistent` turns false.
+// localStorage wrapper that never throws. Missing or blocked storage: values live in an in-memory Map
+// and `persistent` is false. Full storage: setItem keeps that value in memory and returns false; the
+// next setItem tries storage again, so once there is room (old data pruned, demo reset) saving resumes.
 export function safeStorage(storage) {
   const mem = new Map();
   let usable = false;
@@ -19,17 +20,17 @@ export function safeStorage(storage) {
       if (!usable) return null;
       try { return storage.getItem(key); } catch { return null; }
     },
+    // true when the value reached storage.
     setItem(key, value) {
       if (usable) {
         try {
           storage.setItem(key, value);
           mem.delete(key);
-          return;
-        } catch {
-          usable = false;
-        }
+          return true;
+        } catch { /* full: keep it in memory below */ }
       }
       mem.set(key, String(value));
+      return false;
     },
     removeItem(key) {
       mem.delete(key);

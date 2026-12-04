@@ -8,8 +8,19 @@ export function fitWithin(w, h, maxSide) {
   return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
 }
 
+// Older Safari takes no options object here and throws a TypeError: decode with the browser's own
+// defaults instead, so the photo is still sent. Any other error is a real one.
+async function decode(file) {
+  try {
+    return await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    return createImageBitmap(file);
+  }
+}
+
 export async function compressImage(file, { maxSide = 1600, quality = 0.8 } = {}) {
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const bitmap = await decode(file);
   try {
     const { width, height } = fitWithin(bitmap.width, bitmap.height, maxSide);
     if (typeof OffscreenCanvas === 'function') {

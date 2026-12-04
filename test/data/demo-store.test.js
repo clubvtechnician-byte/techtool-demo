@@ -515,6 +515,78 @@ test('a period task shows from its first day, due on its last', async () => {
   assert.equal(item.occ.dueDate, '2026-11-26');
 });
 
+test('ticking a late weekly task does not bring it back overdue', async () => {
+  let at = new Date('2026-11-13T02:00:00Z'); // 09:00 Fri 13 Nov at the club
+  const store = await as('binh', make({ now: () => at }));
+  const t = await store.createTask({ title: 'Clean fans', assignType: 'shifts', shiftCodes: ['A'], repeat: 'weekly', repeatDays: [5] });
+  await store.listBoard('2026-11-13');
+  at = new Date('2026-11-24T02:00:00Z'); // Tue 24
+  const late = (await store.listBoard('2026-11-24')).items.find(x => x.task.id === t.id);
+  assert.equal(late.occ.dueDate, '2026-11-13');
+  await store.tick(late.occ.id);
+  assert.equal((await store.listBoard('2026-11-24')).items.find(x => x.task.id === t.id), undefined);
+  at = new Date('2026-11-27T02:00:00Z'); // Fri 27
+  const next = (await store.listBoard('2026-11-27')).items.filter(x => x.task.id === t.id);
+  assert.deepEqual(next.map(x => x.occ.dueDate), ['2026-11-27']);
+});
+
+const countingStorage = () => {
+  const inner = memStorage();
+  const counts = { set: 0 };
+  const storage = { getItem: k => inner.getItem(k), setItem: (k, v) => { counts.set += 1; inner.setItem(k, v); }, removeItem: k => inner.removeItem(k) };
+  return { counts, storage };
+};
+
+test('listing the board and the Floor again saves nothing when nothing is new', async () => {
+  const { counts, storage } = countingStorage();
+  const store = await as('binh', make({ storage: safeStorage(storage) }));
+  await store.listBoard(TODAY);
+  const before = counts.set;
+  await store.listBoard(TODAY);
+  await store.listFloorTasks();
+  assert.equal(counts.set, before);
+});
+
+test('reads reuse the parsed state until storage changes', async () => {
+  const store = await as('binh');
+  await store.listBoard(TODAY);
+  const parse = JSON.parse;
+  let parses = 0;
+  JSON.parse = (...args) => { parses += 1; return parse(...args); };
+  try {
+    await store.session();
+    await store.listUsers();
+    await store.listPeriods();
+    await store.listBoard(TODAY);
+  } finally { JSON.parse = parse; }
+  assert.equal(parses, 0);
+});
+
+test('a read result changed by the caller never reaches storage', async () => {
+  const storage = safeStorage(memStorage());
+  const store = await as('binh', make({ storage }));
+  const periods = await store.listPeriods();
+  const count = periods.length;
+  periods.length = 0;
+  await store.createReport({ text: 'after a careless caller', photos: [] });
+  assert.equal((await make({ storage }).listPeriods()).length, count);
+  assert.equal((await store.listPeriods()).length, count);
+});
+
+test('a ticket done more than a week ago no longer reaches the Floor page', async () => {
+  let at = NOW;
+  const store = make({ now: () => at });
+  await store.submitTicket({ text: 'Printer 2 jams' });
+  await store.submitTicket({ text: 'Light 4 is out' });
+  await store.login('binh', 'demo');
+  const board = await store.listBoard(TODAY);
+  const occOf = title => board.items.find(x => x.task.title === title).occ.id;
+  await store.tick(occOf('Printer 2 jams'));
+  at = new Date(NOW.getTime() + 8 * 24 * 3600 * 1000);
+  await store.tick(occOf('Light 4 is out'));
+  assert.deepEqual((await store.listTickets()).map(t => t.text), ['Light 4 is out']);
+});
+
 test('tasks: create, materialise and delete', async () => {
   const store = await as('cuong');
   const t = await store.createTask({ title: 'Wipe screens', assignType: 'person', assigneeUser: 'u-cuong' });
@@ -645,8 +717,9 @@ test('store keeps working when storage starts failing mid-session', async () => 
   await as('cuong', store);
   broken = true;
   await store.createReport({ text: 'after quota', photos: [] });
-  assert.equal(storage.persistent, false);
-  assert.equal(store.info().persistent, false);
+  // Storage is still there, only full: the store says so and keeps trying (see the next test).
+  assert.equal(storage.persistent, true);
+  assert.deepEqual(store.info(), { persistent: true, full: true });
   assert.ok((await store.listBoard(TODAY)).reports.some(r => r.text === 'after quota'));
   await store.createReport({ text: 'second', photos: [] });
   const texts = (await store.listBoard(TODAY)).reports.map(r => r.text);
@@ -687,6 +760,23 @@ test('saveTool rejects unsafe links, empty names and empty paths', async () => {
   assert.equal(edited.name, 'Docs 2');
 });
 
+test('a stored state whose core lists are not lists is rebuilt, so logging in still works', async () => {
+  const storage = safeStorage(memStorage());
+  storage.setItem('techtool.demo.v1', '{"users":5,"session":"x"}');
+  const store = make({ storage });
+  await store.login('cuong', 'demo');
+  assert.ok((await store.listBoard(TODAY)).items.length > 0);
+});
+
+test('resetDemo recovers even when the lists in the stored state are not lists', async () => {
+  const storage = safeStorage(memStorage());
+  storage.setItem('techtool.demo.v1', '{"users":5,"session":"x","reports":7,"announcements":"y"}');
+  const store = make({ storage });
+  await store.resetDemo();
+  await store.login('cuong', 'demo');
+  assert.ok((await store.listBoard(TODAY)).items.length > 0);
+});
+
 test('resetDemo recovers from a stored state that is valid JSON but malformed', async () => {
   const storage = safeStorage(memStorage());
   storage.setItem('techtool.demo.v1', '{"session":null}');
@@ -707,4 +797,207 @@ test('an uploaded roster wins all its dates over the seed period', async () => {
   }
   assert.equal(winningPeriod(periods, '2026-11-24').id, 'period-seed');
   assert.equal(winningPeriod(periods, '2026-11-24').uploadedBy, 'AN');
+});
+
+// ---- Beta fixes: untick, photos, storage ----
+const myTaskOcc = async (store, title, assigneeUser) => {
+  const t = await store.createTask({ title, assignType: 'person', assigneeUser });
+  return { task: t, occId: (await store.listBoard(TODAY)).items.find(x => x.task.id === t.id).occ.id };
+};
+
+test('pressing Undo twice reopens the task once and shows no error', async () => {
+  const store = await as('binh');
+  const { occId } = await myTaskOcc(store, 'Wipe screens', 'u-cuong');
+  await store.login('cuong', 'demo');
+  await store.tick(occId);
+  await store.untick(occId);
+  const again = await store.untick(occId);
+  assert.equal(again.status, 'open');
+  assert.equal((await store.listBoard(TODAY)).reports.filter(r => r.occId === occId).length, 0);
+});
+
+test('a done task that was deleted is not put back on the Board by Undo', async () => {
+  const store = await as('binh');
+  const { task, occId } = await myTaskOcc(store, 'Swap headset', 'u-binh');
+  await store.tick(occId);
+  await store.deleteTask(task.id);
+  await assert.rejects(store.untick(occId), /deleted/);
+  const board = await store.listBoard(TODAY);
+  assert.ok(board.reports.some(r => r.occId === occId), 'the Done line stays');
+  assert.equal(board.items.some(x => x.occ.id === occId), false);
+});
+
+test('when storage is full the store says so, and stops saying so once a save fits again', async () => {
+  let limit = Infinity;
+  const m = new Map();
+  const backing = {
+    getItem: k => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { if (String(v).length > limit) throw new Error('QuotaExceededError'); m.set(k, String(v)); },
+    removeItem: k => m.delete(k),
+  };
+  const store = make({ storage: safeStorage(backing) });
+  await store.login('binh', 'demo');
+  assert.deepEqual(store.info(), { persistent: true, full: false });
+  limit = m.get('techtool.demo.v1').length; // no room for anything more
+  await store.createReport({ text: 'Zone 3 headsets all tested OK.' });
+  assert.deepEqual(store.info(), { persistent: true, full: true });
+  assert.ok((await store.listBoard(TODAY)).reports.some(r => r.text === 'Zone 3 headsets all tested OK.'), 'kept for this visit');
+  limit = Infinity;
+  await store.createReport({ text: 'Printer fixed.' });
+  assert.equal(store.info().full, false);
+});
+
+// A photo store that waits for `gate` before saving, and remembers what it holds.
+const slowBlobs = () => {
+  const held = new Map();
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  return {
+    held, open,
+    async put(key, blob) { await gate; held.set(key, blob); },
+    async get(key) { return held.get(key) ?? null; },
+    async del(key) { held.delete(key); },
+  };
+};
+
+test('a report another tab saves while this tab is still saving photos is kept', async () => {
+  const shared = memStorage(); // two tabs, one localStorage
+  const blobs = slowBlobs();
+  const tabA = make({ storage: safeStorage(shared), blobs });
+  const tabB = make({ storage: safeStorage(shared) });
+  await tabA.login('cuong', 'demo');
+  const withPhoto = tabA.createReport({ text: 'Cable photo', photos: ['jpeg'] });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await tabB.createReport({ text: 'From the other tab' });
+  blobs.open();
+  await withPhoto;
+  const texts = (await tabA.listBoard(TODAY)).reports.map(r => r.text);
+  assert.ok(texts.includes('Cable photo'));
+  assert.ok(texts.includes('From the other tab'), 'the other tab\'s report survives');
+});
+
+test('photos of a report that could not be saved are removed again', async () => {
+  const blobs = slowBlobs();
+  blobs.open();
+  const store = make({ blobs }); // nobody logged in
+  await assert.rejects(store.createReport({ text: 'x', photos: ['jpeg'] }), /Not allowed/);
+  assert.equal(blobs.held.size, 0);
+});
+
+test('Reset demo data removes every photo: reports, services and announcements', async () => {
+  const blobs = slowBlobs();
+  blobs.open();
+  const store = await as('binh', make({ blobs }));
+  await store.createReport({ text: 'Cable', photos: ['r'] });
+  await store.createAnnouncement({ title: 'New headsets', photos: ['a'] });
+  const [{ machine }] = await store.listMachines();
+  await store.logService(machine.id, { photos: ['m'] });
+  assert.equal(blobs.held.size, 3);
+  await store.resetDemo();
+  assert.equal(blobs.held.size, 0);
+});
+
+test('data older than 90 days is pruned once a day; what the app still needs stays', async () => {
+  const DAY = 24 * 3600 * 1000;
+  let clock = NOW;
+  const backing = memStorage();
+  const blobs = slowBlobs();
+  blobs.open();
+  const store = await as('binh', make({ storage: safeStorage(backing), blobs, now: () => clock }));
+  const saved = () => JSON.parse(backing.getItem('techtool.demo.v1'));
+  const put = (s) => backing.setItem('techtool.demo.v1', JSON.stringify(s));
+
+  // Day 0 and day 1, long ago.
+  await store.createReport({ text: 'Old note', photos: ['old-report'] });
+  const once = await store.createTask({ title: 'Old one-off', assignType: 'person', assigneeUser: 'u-binh' });
+  const daily = await store.createTask({ title: 'Daily check', assignType: 'person', assigneeUser: 'u-binh', repeat: 'daily' });
+  await store.submitTicket({ text: 'Printer 2 jams' });
+  const ticket = saved().tasks.find(t => t.assignType === 'ticket');
+  await store.listBoard(TODAY); // makes today's occurrence of the daily task
+  for (const t of [once, daily, ticket]) await store.tick(saved().occs.find(o => o.taskId === t.id && o.status === 'open').id);
+  await store.createAnnouncement({ title: 'Old news', photos: ['old-ann'], pinDays: 0 });
+  await store.createAnnouncement({ title: 'House rules', pinDays: 365 });
+  const [{ machine }] = await store.listMachines();
+  await store.logService(machine.id, { photos: ['service-0'] });
+  const s0 = saved();
+  s0.requests.push(
+    { id: 'rq-old', requester: 'u-binh', kind: 'dayoff', days: [{ date: TODAY, fromCode: 'A' }], toCode: 'AL', reason: '', status: 'rejected', createdAt: NOW.toISOString() },
+    { id: 'rq-open', requester: 'u-binh', kind: 'dayoff', days: [{ date: TODAY, fromCode: 'A' }], toCode: 'AL', reason: '', status: 'pending', createdAt: NOW.toISOString() },
+  );
+  put(s0);
+  clock = new Date(NOW.getTime() + DAY);
+  await store.listBoard('2026-11-21');
+  await store.tick(saved().occs.find(o => o.taskId === daily.id && o.status === 'open').id);
+  await store.logService(machine.id, { photos: ['service-1'] });
+
+  // 100 days later (2027-02-28, so the cutoff is 2026-11-30): the first write of the day prunes.
+  clock = new Date(NOW.getTime() + 100 * DAY);
+  await store.login('binh', 'demo');
+  const s = saved();
+  assert.deepEqual(s.reports.filter(r => r.dutyDate < '2026-11-30').map(r => r.text), []);
+  assert.deepEqual(s.tasks.filter(t => [once.id, ticket.id].includes(t.id)), [], 'finished one-off task and ticket go');
+  assert.deepEqual(s.occs.filter(o => [once.id, ticket.id].includes(o.taskId)), [], 'with their occurrences');
+  assert.deepEqual(s.occs.filter(o => o.taskId === daily.id).map(o => o.dueDate), ['2026-11-21'], 'the newest done one stays');
+  assert.deepEqual((s.announcements ?? []).map(a => a.title), ['House rules']);
+  assert.equal(s.logs.filter(l => l.machineId === machine.id).length, 1, 'the machine keeps its last service');
+  assert.deepEqual(s.requests.map(r => r.id).filter(id => id.startsWith('rq-')), ['rq-open']);
+  assert.deepEqual([...blobs.held.values()], ['service-1'], 'only the photo of the last service is left');
+  // The one-off task and the ticket never come back; the daily task is due today, not missed for 99 days.
+  const board = await store.listBoard('2027-02-28');
+  assert.deepEqual(board.items.map(x => x.task.title).filter(t => ['Old one-off', 'Printer 2 jams'].includes(t)), []);
+  assert.equal(board.items.find(x => x.task.id === daily.id).occ.dueDate, '2027-02-28');
+
+  // Once a day: an old report that turns up later the same day stays until the next day.
+  const late = saved();
+  late.reports.push({ id: 'old-late', kind: 'note', author: 'u-binh', authorName: 'BINH', text: 'Late old note', photos: [], dutyDate: TODAY, createdAt: NOW.toISOString() });
+  put(late);
+  await store.createReport({ text: 'Same day' });
+  assert.ok(saved().reports.some(r => r.id === 'old-late'));
+  clock = new Date(NOW.getTime() + 101 * DAY);
+  await store.createReport({ text: 'Next day' });
+  assert.equal(saved().reports.some(r => r.id === 'old-late'), false);
+});
+
+// A save the app itself would never write (a damaged value from an old version or a hand edit)
+// must not lock anyone out: the crash screen's Reset is the way out, and clearing site data would
+// also wipe the other apps on this origin.
+test('a saved tick with an unreadable time never blocks login, the Board or Reset', async () => {
+  const DAY = 24 * 3600 * 1000;
+  let clock = NOW;
+  const backing = memStorage();
+  const store = await as('binh', make({ storage: safeStorage(backing), now: () => clock }));
+  const saved = () => JSON.parse(backing.getItem('techtool.demo.v1'));
+  const daily = await store.createTask({ title: 'Daily check', assignType: 'person', assigneeUser: 'u-binh', repeat: 'daily' });
+  await store.listBoard(TODAY);
+  await store.tick(saved().occs.find(o => o.taskId === daily.id && o.status === 'open').id);
+  await store.createReport({ text: 'Old note' });
+  const damaged = saved();
+  damaged.occs.find(o => o.taskId === daily.id).doneAt = 'not a date';
+  backing.setItem('techtool.demo.v1', JSON.stringify(damaged));
+
+  clock = new Date(NOW.getTime() + 100 * DAY);
+  await store.login('binh', 'demo');
+  assert.equal(saved().reports.some(r => r.text === 'Old note'), false, 'pruning still runs');
+  const board = await store.listBoard('2027-02-28');
+  assert.equal(board.items.find(x => x.task.id === daily.id).occ.dueDate, '2027-02-28');
+  await store.resetDemo();
+  assert.equal(saved().tasks.some(t => t.id === daily.id), false);
+});
+
+test('when pruning trips over a damaged save, nothing is half pruned and login and Reset still work', async () => {
+  const DAY = 24 * 3600 * 1000;
+  let clock = NOW;
+  const backing = memStorage();
+  const store = await as('binh', make({ storage: safeStorage(backing), now: () => clock }));
+  const saved = () => JSON.parse(backing.getItem('techtool.demo.v1'));
+  await store.createReport({ text: 'Old note' });
+  const damaged = saved();
+  damaged.logs.push(null);
+  backing.setItem('techtool.demo.v1', JSON.stringify(damaged));
+
+  clock = new Date(NOW.getTime() + 100 * DAY);
+  await store.login('binh', 'demo');
+  assert.ok(saved().reports.some(r => r.text === 'Old note'), 'a failed prune changes nothing');
+  await store.resetDemo();
+  assert.equal(saved().logs.includes(null), false);
 });

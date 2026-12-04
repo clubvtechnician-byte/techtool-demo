@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderFloorPage, floorPageView, SEEN_KEY } from '../../js/ui/views/floor-page.js';
 
@@ -122,11 +122,52 @@ test('blocked browser storage never breaks the Floor page', async () => {
   }
 });
 
-test('ticking Available asks the store with the opposite of the box', async () => {
+const box = on => ({ dataset: { occ: 'o1' }, getAttribute: () => (on ? 'true' : 'false') });
+
+// The tap shield reads the clock, so these tests drive Date by hand; each starts far from the last.
+let clockBase = 1e12;
+const withClock = async (fn) => {
+  clockBase += 1e6;
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: clockBase });
+  try { await fn(); } finally { mock.timers.reset(); }
+};
+
+test('ticking Available asks the store with the opposite of the box', () => withClock(async () => {
   const calls = [];
   const ctx = { ...pageCtx({ store: { setFloorAvailable: async (id, on) => { calls.push([id, on]); } } }) };
-  const box = on => ({ dataset: { occ: 'o1' }, getAttribute: () => (on ? 'true' : 'false') });
   await floorPageView.handlers(ctx).click['floor-available'](box(false));
+  mock.timers.tick(600);
   await floorPageView.handlers(ctx).click['floor-available'](box(true));
   assert.deepEqual(calls, [['o1', true], ['o1', false]]);
-});
+}));
+
+test('a double tap on Available tells Tech once and leaves it on', () => withClock(async () => {
+  const calls = [];
+  const ctx = pageCtx({ store: { setFloorAvailable: async (id, on) => { calls.push(on); } } });
+  await floorPageView.handlers(ctx).click['floor-available'](box(false));
+  mock.timers.tick(150);
+  // The repaint after the first tap already shows the box ticked.
+  await floorPageView.handlers(ctx).click['floor-available'](box(true));
+  assert.deepEqual(calls, [true]);
+}));
+
+test('a double tap on Send request sends once and shows no error', () => withClock(async () => {
+  const el = () => ({ setAttribute() {}, append() {}, remove() {}, querySelector: () => null, isConnected: true });
+  globalThis.document = { createElement: el, body: { append() {} } };
+  try {
+    const sent = [];
+    const ctx = pageCtx({
+      store: {
+        listTickets: async () => [], listFloorTasks: async () => [],
+        submitTicket: async ({ text }) => { if (!text.trim()) throw new Error('Write what is wrong.'); sent.push(text); },
+      },
+    });
+    const form = text => ({ elements: { text: { value: text } } });
+    const ev = { preventDefault() {} };
+    await floorPageView.handlers(ctx).submit['ticket-send'](form('Printer 2 jams'), ev);
+    mock.timers.tick(150);
+    await floorPageView.handlers(ctx).submit['ticket-send'](form(''), ev);
+    assert.deepEqual(sent, ['Printer 2 jams']);
+    assert.doesNotMatch(String(await floorPageView.render(ctx)), /Write what is wrong/);
+  } finally { delete globalThis.document; }
+}));

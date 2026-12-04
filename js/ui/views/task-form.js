@@ -81,27 +81,40 @@ export function whenSummary(w, today) {
 }
 
 const modeClass = on => (on ? 'is-on' : 'is-off');
-const stepRow = (label, offset, labelAction) => html`
+const stepRow = (label, offset) => html`
   <div class="when-step-row">
     <button type="button" class="when-step" data-action="when-step" data-step="-1" aria-label="Previous day"${offset === 0 ? html` disabled` : ''}>◀</button>
-    ${labelAction ? html`<button type="button" class="when-label" data-action="${labelAction}">${label}</button>` : html`<span class="when-label">${label}</span>`}
+    ${label}
     <button type="button" class="when-step" data-action="when-step" data-step="1" aria-label="Next day">▶</button>
   </div>`;
+// A date label and the date input behind it. Where showPicker exists, the label's handler opens the
+// hidden input. Phones without it (iOS before 16.4) cannot open a hidden date input from a button:
+// there the input lies, invisible, over its label and takes the tap itself. The box around both has an
+// action with no handler, so that tap stops there instead of reaching the mode switch, whose repaint
+// would replace the input while its date wheel is open.
+function datePicker(action, text, name, value, today, overlay) {
+  const button = html`<button type="button" class="when-label" data-action="${action}">${text}</button>`;
+  if (!overlay) return { label: button, input: html`<input type="date" class="when-hidden" name="${name}" min="${today}" value="${value}" tabindex="-1" aria-hidden="true">` };
+  return { label: html`<span class="when-pick" data-action="when-native">${button}<input type="date" class="when-over" name="${name}" min="${today}" value="${value}"></span>`, input: '' };
+}
 const tick = (value, on, label) => html`<button type="button" class="when-tick" role="checkbox" aria-checked="${pressed(on)}" aria-label="${label}" data-action="when-tick" data-value="${value}">${CHECK}</button>`;
 
 // Share to Floor and Available request (spec 7.8): a tick box with its words beside it.
 const floorCheck = (action, on, label) => html`<button type="button" class="check-row" role="checkbox" aria-checked="${pressed(on)}" data-action="${action}"><span class="check-box" aria-hidden="true">${CHECK}</span><span>${label}</span></button>`;
 
-function renderWhen(w, today) {
+function renderWhen(w, today, overlay) {
   const date = addDays(today, w.offset);
+  const day = datePicker('when-date', dayMonth(date), 'whenDate', date, today, overlay);
+  const from = datePicker('when-from', dayMonth(w.from), 'whenFrom', w.from, today, overlay);
+  const to = datePicker('when-to', dayMonth(w.to), 'whenTo', w.to, today, overlay);
   return html`
     <fieldset class="field"><legend>When</legend>
       <div class="when">
         <div class="when-mode ${modeClass(!w.every && !w.range)}" data-action="when-mode" data-value="day">
           <div class="when-title">On a day</div>
-          ${stepRow(dayMonth(date), w.offset, 'when-date')}
-          ${stepRow(relDay(w.offset), w.offset, null)}
-          <input type="date" class="when-hidden" name="whenDate" min="${today}" value="${date}" tabindex="-1" aria-hidden="true">
+          ${stepRow(day.label, w.offset)}
+          ${stepRow(html`<span class="when-label">${relDay(w.offset)}</span>`, w.offset)}
+          ${day.input}
         </div>
         <div class="when-vline" aria-hidden="true"></div>
         <div class="when-right">
@@ -113,11 +126,11 @@ function renderWhen(w, today) {
           <div class="when-mode ${modeClass(w.range)}" data-action="when-mode" data-value="range">
             <div class="when-title">For a period</div>${tick('range', w.range, 'Use For a period')}
             <div class="when-range">
-              <span>From</span><button type="button" class="when-label" data-action="when-from">${dayMonth(w.from)}</button>
-              <span>to</span><button type="button" class="when-label" data-action="when-to">${dayMonth(w.to)}</button>
+              <span>From</span>${from.label}
+              <span>to</span>${to.label}
             </div>
-            <input type="date" class="when-hidden" name="whenFrom" min="${today}" value="${w.from}" tabindex="-1" aria-hidden="true">
-            <input type="date" class="when-hidden" name="whenTo" min="${today}" value="${w.to}" tabindex="-1" aria-hidden="true">
+            ${from.input}
+            ${to.input}
           </div>
         </div>
       </div>
@@ -135,7 +148,8 @@ function nobodyToTell(d, users, today, periods) {
 }
 
 // vm: { draft, users, today, periods?, error?, busy? }. Missing draft fields fall back to defaults.
-export function renderTaskForm({ draft, users, today, periods = null, error = '', busy = false }) {
+// overlayDates: the browser has no showPicker (see datePicker).
+export function renderTaskForm({ draft, users, today, periods = null, error = '', busy = false, overlayDates = false }) {
   const d = draft || {};
   const assignType = d.assignType === 'shifts' ? 'shifts' : 'person';
   const priority = d.priority ?? 1;
@@ -157,7 +171,7 @@ export function renderTaskForm({ draft, users, today, periods = null, error = ''
           : html`<div class="chips">${MAIN_SHIFTS.map(c => html`<button type="button" class="chip-toggle chip-code" data-action="shift-toggle" data-value="${c}" aria-pressed="${pressed(codes.includes(c))}" style="${codeStyle(c)}">${c}</button>`)}</div>`}
         ${nobodyToTell(d, users, today, periods) ? html`<p class="warn-text help" role="status">No roster for that day yet. Nobody will be notified.</p>` : ''}
       </fieldset>
-      ${renderWhen(d.when ?? defaultWhen(today), today)}
+      ${renderWhen(d.when ?? defaultWhen(today), today, overlayDates)}
       <fieldset class="field"><legend>Floor</legend>
         ${floorCheck('share-floor', !!d.shareToFloor, 'Share to Floor')}
         ${d.shareToFloor ? html`${floorCheck('ask-available', !!d.askAvailable, 'Available request')}
@@ -229,10 +243,11 @@ export async function openTaskForm(ctx) {
   let busy = false;
   const sheet = openSheet(html`<div data-role="body"></div>`);
   const body = sheet.el.querySelector('[data-role="body"]');
+  const overlayDates = typeof HTMLInputElement === 'function' && !('showPicker' in HTMLInputElement.prototype);
 
   function paint() {
     const { action, value, step } = document.activeElement?.dataset ?? {};
-    mount(body, renderTaskForm({ draft, users, today, periods, error, busy }));
+    mount(body, renderTaskForm({ draft, users, today, periods, error, busy, overlayDates }));
     if (action) {
       const extra = value !== undefined ? `[data-value="${value}"]` : step !== undefined ? `[data-step="${step}"]` : '';
       body.querySelector(`[data-action="${action}"]${extra}`)?.focus();

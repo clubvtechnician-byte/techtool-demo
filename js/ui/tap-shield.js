@@ -16,5 +16,7 @@ export function createTapShield({ ms = 500, now = () => Date.now() } = {}) {
     },
     // Raises the shield now, as if a shielded action had just finished.
     hold() { until = now() + ms; },
+    // True while an action runs or the shield is still up.
+    held: () => running || now() < until,
   };
 }

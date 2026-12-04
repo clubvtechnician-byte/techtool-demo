@@ -4,7 +4,7 @@ import { codePill } from '../code-pill.js';
 import { toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { parseRoster, workbookToAoa } from '../../core/roster-parse.js';
-import { CLUB_TZ, fmtDay, fmtTime } from '../../core/dates.js';
+import { clubWallClock, fmtDay } from '../../core/dates.js';
 import { fmtRange } from '../../core/shifts.js';
 
 const NO_ACCESS = html`<section class="card"><p>You don't have access to this page.</p></section>`;
@@ -13,12 +13,8 @@ const period = (start, end) => `${fmtDay(start)} – ${fmtDay(end)}`;
 
 // "14:05 Sat 28 Nov" in the club's wall clock.
 function stamp(iso) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: CLUB_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(iso));
-  const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
-  return `${fmtTime(Number(p.hour) * 60 + Number(p.minute))} ${fmtDay(`${p.year}-${p.month}-${p.day}`)}`;
+  const { date, time } = clubWallClock(iso);
+  return `${time} ${fmtDay(date)}`;
 }
 
 function renderPreview(parsed, unlinkedNames, busy) {
@@ -45,7 +41,6 @@ export function renderRosterUpload({ state, parsed, error = '', uploads = [], un
     <h1>Upload roster</h1>
     <div class="card">
       <p class="muted">Choose the team's Excel roster. It is read on this device and shown here before anything is saved.</p>
-      <input type="file" accept=".xlsx,.xls" data-action="roster-file" hidden>
       <div class="sheet-actions"><button type="button" class="btn btn-primary" data-action="roster-choose"${busy || reading ? html` disabled` : ''}>Choose Excel file</button></div>
       ${state === 'error' ? html`<p class="form-error" role="alert">${error}</p>` : ''}
     </div>
@@ -115,11 +110,41 @@ async function render(ctx) {
   return renderRosterUpload({ ...session, uploads, unlinkedNames });
 }
 
+// The file input is made on the page body, outside the view: a repaint while the phone's file picker is
+// open would replace an input inside the page, and the chosen file would never arrive. Listening to
+// change on the input itself also covers browsers that send no input event for files.
+let picker = null;
+function chooseFile(onFile) {
+  picker?.remove();
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.xlsx,.xls';
+  input.hidden = true;
+  picker = input;
+  const done = () => { input.remove(); if (picker === input) picker = null; };
+  input.addEventListener('cancel', done);
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    done();
+    return file ? onFile(file) : undefined;
+  });
+  document.body.append(input);
+  input.click();
+}
+
 function handlers(ctx) {
   const me = ctx.session.id;
   return {
     click: {
-      'roster-choose': () => { const s = flow.get(); if (!s.reading && !s.busy) document.querySelector('[data-action="roster-file"]')?.click(); },
+      'roster-choose': () => {
+        const s = flow.get();
+        if (s.reading || s.busy) return;
+        chooseFile(async (file) => {
+          const picking = flow.pick(file, me, readFile);
+          ctx.refresh();
+          if (await picking) ctx.refresh();
+        });
+      },
       'roster-cancel': () => { flow.reset(); ctx.refresh(); },
       async 'roster-save'() {
         const saving = flow.save(me, (parsed, name) => ctx.store.saveRoster(parsed, name));
@@ -130,16 +155,6 @@ function handlers(ctx) {
           toast(err.message || 'Could not save the roster.');
         }
         ctx.refresh();
-      },
-    },
-    input: {
-      async 'roster-file'(el) {
-        const file = el.files?.[0];
-        el.value = ''; // clear at once, so the same file can be chosen again and picks never queue up
-        if (!file) return;
-        const picking = flow.pick(file, me, readFile);
-        ctx.refresh();
-        if (await picking) ctx.refresh();
       },
     },
   };

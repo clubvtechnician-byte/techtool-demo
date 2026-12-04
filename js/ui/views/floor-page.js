@@ -8,6 +8,11 @@ import { fmtClubStamp } from '../../core/dates.js';
 import { ticketView } from '../../core/tickets.js';
 import { floorTaskView, floorNews, availableLabel } from '../../core/floor.js';
 import { safeStorage } from '../../data/safe-storage.js';
+import { createTapShield } from '../tap-shield.js';
+
+// After Available or Send the page repaints under the finger: the second tap of a double tap would
+// untick the box just ticked, or send the emptied form. Handlers are rebuilt per paint, so it lives here.
+const floorShield = createTapShield();
 
 // The one key the Floor page keeps in this browser: when the page was last seen (spec 7.8).
 export const SEEN_KEY = 'techtool.floor.seen';
@@ -116,32 +121,34 @@ function handlers(ctx) {
     // Every keystroke is kept, so the page refreshing itself never wipes a half-written request.
     input: { 'ticket-text': (el) => { draft.text = el.value; } },
     click: {
-      'floor-available': async (el) => {
+      'floor-available': el => floorShield.run(async () => {
         try {
           await ctx.store.setFloorAvailable(el.dataset.occ, el.getAttribute('aria-checked') !== 'true');
         } catch (err) {
           toast(err.message || 'Something went wrong');
         }
         ctx.refresh();
-      },
+      }),
       'news-dismiss': (el) => {
         seenStorage(ctx).setItem(SEEN_KEY, el?.dataset?.seen || new Date().toISOString());
         ctx.refresh();
       },
     },
     submit: {
-      'ticket-send': async (form, ev) => {
+      'ticket-send': (form, ev) => {
         ev.preventDefault();
-        if (draft.busy) return;
-        draft = { text: form.elements.text.value, error: '', busy: true };
-        try {
-          await ctx.store.submitTicket({ text: draft.text });
-          draft = { text: '', error: '', busy: false };
-          toast('Request sent');
-        } catch (err) {
-          draft = { ...draft, error: err.message || 'Could not send the request.', busy: false };
-        }
-        ctx.refresh();
+        return floorShield.run(async () => {
+          if (draft.busy) return;
+          draft = { text: form.elements.text.value, error: '', busy: true };
+          try {
+            await ctx.store.submitTicket({ text: draft.text });
+            draft = { text: '', error: '', busy: false };
+            toast('Request sent');
+          } catch (err) {
+            draft = { ...draft, error: err.message || 'Could not send the request.', busy: false };
+          }
+          ctx.refresh();
+        });
       },
     },
   };

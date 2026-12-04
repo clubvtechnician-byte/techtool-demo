@@ -1,8 +1,38 @@
 // Bottom sheet (modal dialog) and toast. Browser-only.
 import { html, mount } from './dom.js';
 import { createTapShield } from './tap-shield.js';
+import { createSheetHistory } from './sheet-history.js';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// After a sheet opens or closes, the second tap of a double tap lands on whatever is now under the
+// finger: a button of the new sheet (the "+" sits where "Announcement" appears), or a Board row once
+// the sheet is gone. Pointer taps that arrive that soon are dropped; keyboard clicks (detail 0) and
+// clicks made by code always go through.
+const TAP_GUARD_MS = 400;
+const dropEarlyTaps = shield => (ev) => {
+  if (ev.detail > 0 && shield.held()) { ev.stopImmediatePropagation(); ev.preventDefault(); }
+};
+const closedShield = createTapShield({ ms: TAP_GUARD_MS });
+let closeGuardOn = false;
+function guardAfterClose() {
+  closedShield.hold();
+  if (closeGuardOn) return;
+  closeGuardOn = true;
+  document.addEventListener('click', dropEarlyTaps(closedShield), true);
+}
+
+// Back closes the top sheet. Made on the first sheet, so importing this file needs no browser.
+let sheetHistory = null;
+function historyOfSheets() {
+  if (!sheetHistory) {
+    sheetHistory = createSheetHistory(window.history);
+    window.addEventListener('popstate', () => sheetHistory.onPopState());
+  }
+  return sheetHistory;
+}
+// Resolves once a closed sheet has given its history entry back; navigate first waits for it.
+export const sheetsSettled = () => (sheetHistory ? sheetHistory.settled() : Promise.resolve());
 
 // "Delete this …?" with a red confirm button; nothing happens unless it is tapped.
 export function confirmSheet(title, confirmLabel, onConfirm) {
@@ -27,12 +57,15 @@ export function openSheet(content, { onClose, locked = false } = {}) {
   mount(backdrop, html`<div class="sheet" role="dialog" aria-modal="true" tabindex="-1"><div class="sheet-grab"></div>${content}</div>`);
   const el = backdrop.firstElementChild;
   let closed = false;
+  const entry = { locked, close };
 
   function close() {
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKey, true);
     backdrop.remove();
+    historyOfSheets().closed(entry);
+    guardAfterClose();
     if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     if (onClose) onClose();
   }
@@ -49,12 +82,15 @@ export function openSheet(content, { onClose, locked = false } = {}) {
     else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
   }
 
-  // The second tap of a double tap on an opener lands on the new backdrop; it must not close the sheet.
-  const backdropShield = createTapShield();
-  backdropShield.hold();
-  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop && !locked) backdropShield.run(close); });
+  // The second tap of a double tap on an opener lands on the new sheet or its backdrop: it must not
+  // press a button there nor close the sheet. Capture runs before the sheet's own listeners.
+  const openShield = createTapShield({ ms: TAP_GUARD_MS });
+  openShield.hold();
+  backdrop.addEventListener('click', dropEarlyTaps(openShield), true);
+  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop && !locked) close(); });
   document.addEventListener('keydown', onKey, true);
   document.body.append(backdrop);
+  historyOfSheets().opened(entry);
   (el.querySelector('[autofocus]') || el).focus();
   return { el, close };
 }

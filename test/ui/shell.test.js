@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderTopBar, renderTabs, renderFab, renderCrash } from '../../js/ui/views/shell.js';
+import { renderTopBar, renderTabs, renderFab, renderCrash, renderStorageBanner } from '../../js/ui/views/shell.js';
 
 test('top bar escapes the display name', () => {
   assert.match(String(renderTopBar({ displayName: 'Mr <b>An</b>', todayCode: 'A3', menuOpen: false, canAdmin: false })), /Mr &lt;b&gt;An&lt;\/b&gt;/);
@@ -67,9 +67,18 @@ test('top bar colours today\'s code', () => {
   assert.match(out, /class="badge" style="--code-bg:#632523;--code-ink:#FFFFFF"[^>]*>B</);
 });
 
-test('crash screen says something went wrong and offers a demo reset', () => {
+test('crash screen offers Reload first; resetting the demo is a second, plain button', () => {
   const out = String(renderCrash());
   assert.match(out, /role="alert"/);
   assert.match(out, /Something went wrong\./);
-  assert.match(out, /<button type="button" class="btn btn-primary" data-action="crash-reset">Reset demo data<\/button>/);
+  assert.match(out, /<button type="button" class="btn btn-primary" data-action="crash-reload">Reload<\/button>/);
+  assert.match(out, /<button type="button" class="btn" data-action="crash-reset">Reset demo data<\/button>/);
+  assert.ok(out.indexOf('crash-reload') < out.indexOf('crash-reset'));
+});
+
+test('the storage banner says when nothing is saved, or when storage is full', () => {
+  assert.equal(String(renderStorageBanner({ persistent: true, full: false })), '');
+  assert.match(String(renderStorageBanner({ persistent: false, full: false })), /Demo data won't be saved in this browser/);
+  assert.match(String(renderStorageBanner({ persistent: true, full: true })),
+    /role="status">Storage is full. Changes since then will be lost when you reload. Reset demo data on the Account page to free space.</);
 });

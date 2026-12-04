@@ -1,11 +1,11 @@
 // App entry: hash router, shell chrome, and the context handed to every view.
 import config from '../../config.js';
-import { createStore } from '../data/store.js';
+import { createStore, DEMO_STORAGE_KEY } from '../data/store.js';
 import { dutyNow } from '../core/dates.js';
 import { codeOn } from '../core/roster-merge.js';
 import { can } from '../core/permissions.js';
 import { html, mount, delegate } from './dom.js';
-import { renderTopBar, renderTabs, renderFab, renderCrash } from './views/shell.js';
+import { renderTopBar, renderTabs, renderFab, renderCrash, renderStorageBanner } from './views/shell.js';
 import { renderLogin, loginHandlers } from './views/login.js';
 import { boardView } from './views/board.js';
 import { rosterDayView, rosterMonthView } from './views/roster.js';
@@ -20,6 +20,8 @@ import { accountView } from './views/account.js';
 import { adminUsersView } from './views/admin-users.js';
 import { adminRosterView } from './views/admin-roster.js';
 import { floorPageView } from './views/floor-page.js';
+import { parseRoute } from './routes.js';
+import { confirmSheet, sheetsSettled } from './sheet.js';
 
 // ---- Routes ---------------------------------------------------------------
 // A view is { title, tab, render(ctx, params) -> SafeHtml, handlers?(ctx) -> { click?, submit?, keydown?, input? },
@@ -45,22 +47,6 @@ const VIEWS = {
   },
 };
 
-// Returns { name, params } or null for an unknown hash.
-function parseRoute(hash) {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const [a, b, c] = parts;
-  if (!a || (a === 'board' && !b)) return { name: 'board', params: {} };
-  if (a === 'board' && parts.length === 2) return { name: 'board', params: { iso: b } };
-  if (parts.length === 1 && ['maintenance', 'account', 'requests', 'login', 'floor'].includes(a)) return { name: a, params: {} };
-  if (a === 'tools' && parts.length <= 2) return { name: 'tools', params: { id: b } };
-  if (a === 'roster' && b === 'day' && parts.length <= 3) return { name: 'roster-day', params: { iso: c } };
-  if (a === 'roster' && b === 'month' && parts.length <= 3) return { name: 'roster-month', params: { month: c } };
-  if (a === 'person' && b && parts.length === 2) return { name: 'person', params: { userId: b } };
-  if (a === 'admin' && b === 'users' && parts.length === 2) return { name: 'admin-users', params: {} };
-  if (a === 'admin' && b === 'roster' && parts.length === 2) return { name: 'admin-roster', params: {} };
-  return null;
-}
-
 // ---- Boot -----------------------------------------------------------------
 const root = document.getElementById('app');
 const store = await createStore(config);
@@ -77,7 +63,10 @@ const editingInApp = () => {
   return !!a && root.contains(a) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName);
 };
 
-function navigate(hash) {
+// A sheet closed just before is still giving its history entry back; going on before that lands
+// would let the late back() undo this navigation.
+async function navigate(hash) {
+  await sheetsSettled();
   if (location.hash === hash) refresh();
   else location.hash = hash;
 }
@@ -87,11 +76,22 @@ async function makeCtx() {
   return { store, session: await store.session(), today: dutyDate, nowOffset: offset, navigate, refresh };
 }
 
+// What each element was last filled with. Refreshing with identical markup is skipped, so a minute
+// tick with nothing new keeps scroll momentum, focus and running animations.
+const mounted = new WeakMap();
+function mountIfChanged(el, safe) {
+  const markup = String(safe);
+  if (mounted.get(el) === markup) return false;
+  mount(el, safe);
+  mounted.set(el, markup);
+  return true;
+}
+
 async function paintTop(ctx) {
   const el = document.getElementById('shell-top');
   if (!el || !ctx.session) return;
   const periods = await store.listPeriods();
-  mount(el, renderTopBar({
+  mountIfChanged(el, renderTopBar({
     displayName: ctx.session.displayName,
     todayCode: codeOn(periods, ctx.session.rosterName, ctx.today),
     menuOpen,
@@ -112,7 +112,7 @@ async function refresh() {
     paintedHash = null;
     repaintPending = false;
     document.title = 'Error · techtool';
-    mount(root, renderCrash());
+    mountIfChanged(root, renderCrash());
   }
 }
 
@@ -142,20 +142,20 @@ async function paint(id) {
   repaintPending = false;
   // The login and public pages stand alone, without the app's frame.
   if (route.name === 'login' || view.public) {
-    mount(root, body);
+    mountIfChanged(root, body);
     return;
   }
   const hadFocus = document.activeElement?.dataset?.action === 'toggle-menu';
-  mount(root, html`
+  const fresh = mountIfChanged(root, html`
     <div class="shell">
-      ${store.info().persistent === false ? html`<div class="banner" role="status">Demo data won't be saved in this browser</div>` : ''}
+      ${renderStorageBanner(store.info())}
       <div id="shell-top"></div>
       ${renderTabs(view.tab)}
       <main class="shell-main" id="shell-main">${body}</main>
       ${renderFab()}
     </div>`);
   await paintTop(ctx);
-  await view.afterMount?.(ctx, route.params);
+  if (fresh) await view.afterMount?.(ctx, route.params);
   if (hadFocus) document.querySelector('[data-action="toggle-menu"]')?.focus();
   showAnnouncementPopups(ctx);
 }
@@ -190,11 +190,12 @@ const shellClick = {
   'close-menu': () => { menuOpen = false; repaintTop(); },
   add: async () => openAddMenu(await makeCtx()),
   'bell-open': async () => openNotifications(await makeCtx(), { openAnnouncement }),
-  async 'crash-reset'(el) {
-    el.disabled = true;
+  'crash-reload': () => location.reload(),
+  // Wipes every change made in this browser, so it asks first.
+  'crash-reset': () => confirmSheet('Reset demo data? Everything changed in this browser is lost.', 'Reset demo data', async () => {
     try { await store.resetDemo(); } catch (err) { console.error(err); }
     navigate('#/login');
-  },
+  }),
   async logout() {
     menuOpen = false;
     await store.logout();
@@ -235,12 +236,24 @@ root.addEventListener('focusout', (ev) => {
   if (pressInApp) return;
   releaseHeldRepaint();
 });
-// After a click has been handled, let a held repaint through.
-document.addEventListener('click', () => { if (repaintPending) releaseHeldRepaint(); });
+// After a click has been handled, let a held repaint through, except for clicks inside a form: a
+// submit that only shows an error ("The new passwords don't match.") must keep the form and the
+// message. A submit that saves something repaints anyway.
+document.addEventListener('click', (ev) => {
+  if (!repaintPending) return;
+  if (ev.target instanceof Element && ev.target.closest('form')) return;
+  releaseHeldRepaint();
+});
 
-// Periodic and focus-driven refreshes skip the login screen so typed text is kept.
-const tick = () => { if (parseRoute(location.hash)?.name !== 'login') refresh(); };
+// Periodic and focus-driven refreshes skip the login screen so typed text is kept, and a hidden tab
+// does no work at all: it catches up when it is shown again (visibilitychange below).
+const tick = () => {
+  if (document.hidden) return;
+  if (parseRoute(location.hash)?.name !== 'login') refresh();
+};
 store.subscribe(refresh);
+// Another tab saved the demo data: show it here too, by the same rules as the minute tick.
+window.addEventListener('storage', (ev) => { if (ev.key === DEMO_STORAGE_KEY) tick(); });
 window.addEventListener('hashchange', () => { menuOpen = false; refresh(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });
 setInterval(tick, 60_000);

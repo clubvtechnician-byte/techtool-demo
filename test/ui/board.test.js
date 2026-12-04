@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderBoard } from '../../js/ui/views/board.js';
+import { renderBoard, boardView } from '../../js/ui/views/board.js';
 import { renderDayTimeline, dayTimelineVm } from '../../js/ui/views/day-timeline.js';
 
 const TODAY = '2026-11-23';
@@ -215,4 +215,18 @@ test('heat 3 keeps a decomposed Vietnamese letter with its marks', () => {
   const t = item(task('t11', decomposed, { priority: 3 }), '2026-11-20');
   const out = String(renderBoard(vm([t])));
   assert.match(out, /hai th<span class="nowrap">ấ<svg class="flame"/);
+});
+
+test('today\'s Board asks the store for the day once', async () => {
+  const days = [];
+  const store = {
+    listBoard: async (d) => { days.push(d); return { items: [], reports: [] }; },
+    listUsers: async () => Object.values(users), listPeriods: async () => [], listPinnedAnnouncements: async () => [],
+  };
+  const ctx = { store, session: users['u-cuong'], today: TODAY, nowOffset: 600, refresh: () => {} };
+  await boardView.render(ctx, {});
+  assert.deepEqual(days, [TODAY]);
+  days.length = 0;
+  await boardView.render(ctx, { iso: '2026-11-20' });
+  assert.deepEqual(days.sort(), ['2026-11-20', TODAY]);
 });

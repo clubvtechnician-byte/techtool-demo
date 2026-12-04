@@ -49,12 +49,23 @@ export function renderFab() {
 }
 
 // Shown instead of a blank page when a screen fails to render.
+// Above every page: nothing is saved in this browser, or storage is full and recent changes live
+// only until reload.
+export function renderStorageBanner({ persistent, full }) {
+  if (persistent === false) return html`<div class="banner" role="status">Demo data won't be saved in this browser</div>`;
+  if (full) return html`<div class="banner" role="status">Storage is full. Changes since then will be lost when you reload. Reset demo data on the Account page to free space.</div>`;
+  return '';
+}
+
 export function renderCrash() {
   return html`
     <section class="crash" role="alert">
       <span class="brand">techtool</span>
       <h1>Something went wrong.</h1>
       <p class="muted">Reload the page. If this keeps happening, reset the demo data.</p>
-      <button type="button" class="btn btn-primary" data-action="crash-reset">Reset demo data</button>
+      <div class="sheet-actions">
+        <button type="button" class="btn btn-primary" data-action="crash-reload">Reload</button>
+        <button type="button" class="btn" data-action="crash-reset">Reset demo data</button>
+      </div>
     </section>`;
 }

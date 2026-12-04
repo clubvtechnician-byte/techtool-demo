@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseRoster } from '../../js/core/roster-parse.js';
 import { renderUsers } from '../../js/ui/views/admin-users.js';
-import { renderRosterUpload, createUploadFlow } from '../../js/ui/views/admin-roster.js';
+import { renderRosterUpload, createUploadFlow, adminRosterView } from '../../js/ui/views/admin-roster.js';
 import { renderAccount, todayShiftText } from '../../js/ui/views/account.js';
 import { DEFAULT_SHIFT_CODES } from '../../js/core/shifts.js';
 
@@ -142,4 +142,33 @@ test('users screen toggles recheck for members only', () => {
   assert.match(out, /Can recheck/);
   assert.match(out, /data-action="user-recheck" data-id="u-c">Remove recheck</);
   assert.doesNotMatch(out, /data-action="user-recheck" data-id="u-o"/);
+});
+
+test('a roster file chosen while the page repaints still reaches the preview', async () => {
+  // A real .xlsx of the November roster, made the way Excel would save it.
+  const XLSX = await import('../../vendor/xlsx.mjs');
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(JSON.parse(readFileSync(new URL('../fixtures/roster-2026-11.json', import.meta.url), 'utf8'))), 'TECH');
+  const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+  // The page's own markup is gone (repainted while the phone's file picker was open): only what
+  // the handler put on the page body is left to receive the file.
+  const added = [];
+  const input = () => {
+    const el = { listeners: {}, clicked: false, removed: false, files: null, addEventListener(type, fn) { el.listeners[type] = fn; }, click() { el.clicked = true; }, remove() { el.removed = true; } };
+    return el;
+  };
+  globalThis.document = { createElement: input, querySelector: () => null, body: { append: el => added.push(el) } };
+  try {
+    const ctx = { session: adminU, store: { listUsers: async () => [adminU], listUploads: async () => [] }, refresh() {} };
+    adminRosterView.handlers(ctx).click['roster-choose']();
+    assert.equal(added.length, 1);
+    assert.equal(added[0].clicked, true);
+    added[0].files = [{ name: 'roster-nov.xlsx', arrayBuffer: async () => bytes }];
+    await added[0].listeners.change();
+    assert.equal(added[0].removed, true);
+    assert.match(String(await adminRosterView.render(ctx)), /Save roster/);
+  } finally {
+    delete globalThis.document;
+    adminRosterView.handlers({ session: adminU, refresh() {} }).click['roster-cancel']();
+  }
 });

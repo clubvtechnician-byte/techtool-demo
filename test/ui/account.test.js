@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderAccount } from '../../js/ui/views/account.js';
+import { renderAccount, accountView } from '../../js/ui/views/account.js';
 
 const user = { id: 'u-cuong', displayName: 'Mr Cuong', rosterName: 'CUONG', phone: '', role: 'member' };
 const todoCtx = { userId: 'u-cuong', usersById: { 'u-cuong': user }, today: '2026-11-23', date: '2026-11-23' };
@@ -26,4 +26,32 @@ test('account shows my personal projects after the to-do', () => {
 test('an empty to-do says so', () => {
   const out = String(renderAccount({ user, shift: '—', todo: { items: [], ctx: todoCtx } }));
   assert.match(out, /Nothing for you today/);
+});
+
+// Just enough of a browser for openSheet: what lands on the page is collected in `shown`.
+function fakeBrowser(shown) {
+  const node = () => ({
+    innerHTML: '', className: '', addEventListener() {}, remove() {}, focus() {}, append() {},
+    querySelector: () => null, get firstElementChild() { return node(); },
+  });
+  globalThis.document = { createElement: node, addEventListener() {}, removeEventListener() {}, activeElement: null, body: { append: el => shown.push(el) } };
+  globalThis.window = { history: { state: null, pushState() {}, back() {} }, addEventListener() {} };
+  return () => { delete globalThis.document; delete globalThis.window; };
+}
+
+test('tapping a task in my to-do opens its details, as on the Board', async () => {
+  const shown = [];
+  const restore = fakeBrowser(shown);
+  try {
+    const store = {
+      listPeriods: async () => [], listUsers: async () => [user], listProjects: async () => [],
+      listBoard: async () => ({ items: [{ task, occ }], reports: [] }),
+    };
+    const ctx = { store, session: user, today: '2026-11-23', navigate() {}, refresh() {} };
+    assert.match(String(await accountView.render(ctx)), /data-action="task-open" data-occ="o1"/);
+    accountView.handlers(ctx).click['task-open']({ dataset: { occ: 'o1' } });
+    assert.equal(shown.length, 1);
+    assert.match(shown[0].innerHTML, /Wipe screens/);
+    assert.match(shown[0].innerHTML, /Assigned to/);
+  } finally { restore(); }
 });
