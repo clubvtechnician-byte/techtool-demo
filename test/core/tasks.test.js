@@ -90,6 +90,15 @@ test('taskMainShifts maps split shifts to their main shift', () => {
   assert.deepEqual(taskMainShifts(mine), []);
 });
 
+test('a ticket is for whoever is on a shift today, tagged Ticket', () => {
+  const ticket = { assignType: 'ticket', repeat: 'none', startDate: '2026-11-20' };
+  assert.equal(relationTo(ticket, 'u1', 'A3'), 'myShift');
+  assert.equal(relationTo(ticket, 'u1', 'C'), 'myShift');
+  assert.equal(relationTo(ticket, 'u1', null), 'other');
+  assert.equal(relationTo(ticket, 'u1', 'OFF'), 'other');
+  assert.deepEqual(taskTagParts(ticket, { ...ctx, occ: { dueDate: '2026-11-20', status: 'open' } }), { codes: [], text: 'From Floor' });
+});
+
 test('a split shift sees the tasks of its main shift', () => {
   const forShifts = codes => ({ assignType: 'shifts', shiftCodes: codes });
   assert.equal(relationTo(forShifts(['A']), 'u9', 'A3'), 'myShift');

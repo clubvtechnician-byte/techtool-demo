@@ -3,7 +3,7 @@
 // For a period (from–to) each have a tick box and may be combined.
 import { html, raw, mount, delegate } from '../dom.js';
 import { codePill, codeStyle } from '../code-pill.js';
-import { trailingMention, exactMention, mentionSuggestions, stripMention } from '../../core/mentions.js';
+import { trailingMention, exactMention, mentionSuggestions } from '../../core/mentions.js';
 import { shiftMembers } from '../../core/notify.js';
 import { openSheet, toast } from '../sheet.js';
 import { priorityHelp, weeklyCount } from '../../core/tasks.js';
@@ -33,7 +33,15 @@ export function applyMention(draft, m) {
   return { draft: { ...draft, assignType: 'person', assigneeUser: m.id }, note: hadShifts ? 'Switched to Person.' : '' };
 }
 
-// The @ suggestions under the task name (draft.suggest), and a line when a pick switched the assignee.
+// The note with the half-typed @word before the caret completed as @A or @ROSTERNAME and a space.
+// The mention stays in the note; screens show a person by display name.
+export function completeMention(text, caret, pick) {
+  const token = pick.kind === 'shift' ? pick.code : pick.rosterName;
+  const before = String(text).slice(0, caret).replace(/@[\p{L}\p{M}\p{N}_]*$/u, `@${token} `);
+  return before + String(text).slice(caret);
+}
+
+// The @ suggestions under the note (draft.suggest), and a line when a pick switched the assignee.
 export function renderMentionList(suggest = [], note = '') {
   return html`${suggest.length ? html`<ul class="mention-list" aria-label="Suggestions">${suggest.map(s => html`<li>
       <button type="button" class="mention-pick" data-action="mention-pick" data-kind="${s.kind}" data-value="${s.kind === 'shift' ? s.code : s.id}">${s.kind === 'shift'
@@ -80,6 +88,9 @@ const stepRow = (label, offset, labelAction) => html`
     <button type="button" class="when-step" data-action="when-step" data-step="1" aria-label="Next day">▶</button>
   </div>`;
 const tick = (value, on, label) => html`<button type="button" class="when-tick" role="checkbox" aria-checked="${pressed(on)}" aria-label="${label}" data-action="when-tick" data-value="${value}">${CHECK}</button>`;
+
+// Share to Floor and Available request (spec 7.8): a tick box with its words beside it.
+const floorCheck = (action, on, label) => html`<button type="button" class="check-row" role="checkbox" aria-checked="${pressed(on)}" data-action="${action}"><span class="check-box" aria-hidden="true">${CHECK}</span><span>${label}</span></button>`;
 
 function renderWhen(w, today) {
   const date = addDays(today, w.offset);
@@ -133,9 +144,9 @@ export function renderTaskForm({ draft, users, today, periods = null, error = ''
   return html`
     <form class="sheet-body" data-action="save" novalidate>
       <h2>Add task</h2>
-      <div class="field"><label for="task-title">Task</label><input id="task-title" name="title" value="${d.title ?? ''}" autocomplete="off" autofocus placeholder="Type @A, @B, @C or @name to assign">
+      <div class="field"><label for="task-title">Task</label><input id="task-title" name="title" value="${d.title ?? ''}" autocomplete="off" autofocus></div>
+      <div class="field"><label for="task-note">Note (optional)</label><textarea id="task-note" name="note" rows="3" placeholder="Type @A, @B, @C or @name to assign">${d.note ?? ''}</textarea>
         <div data-role="mentions">${renderMentionList(d.suggest, d.mentionNote)}</div></div>
-      <div class="field"><label for="task-note">Note (optional)</label><textarea id="task-note" name="note" rows="3">${d.note ?? ''}</textarea></div>
       <fieldset class="field"><legend>Assign to</legend>
         <div class="seg">
           <button type="button" class="seg-btn" data-action="assign-type" data-value="person" aria-pressed="${pressed(assignType === 'person')}">Person</button>
@@ -147,6 +158,11 @@ export function renderTaskForm({ draft, users, today, periods = null, error = ''
         ${nobodyToTell(d, users, today, periods) ? html`<p class="warn-text help" role="status">No roster for that day yet. Nobody will be notified.</p>` : ''}
       </fieldset>
       ${renderWhen(d.when ?? defaultWhen(today), today)}
+      <fieldset class="field"><legend>Floor</legend>
+        ${floorCheck('share-floor', !!d.shareToFloor, 'Share to Floor')}
+        ${d.shareToFloor ? html`${floorCheck('ask-available', !!d.askAvailable, 'Available request')}
+          <p class="muted help">Floor ticks Available when this can be done.</p>` : ''}
+      </fieldset>
       <fieldset class="field"><legend>Priority</legend>
         <div class="seg">${[1, 2, 3].map(p => html`<button type="button" class="seg-btn" data-action="priority" data-value="${p}" aria-pressed="${pressed(priority === p)}">×${p}</button>`)}</div>
         <p class="muted help">${priorityHelp(priority)}</p>
@@ -175,6 +191,7 @@ export function validateTaskDraft(draft, today) {
     ...(shifts ? { shiftCodes: [...draft.shiftCodes] } : { assigneeUser: draft.assigneeUser }),
     ...schedule,
     priority: draft.priority ?? 1,
+    ...(draft.shareToFloor ? { shareToFloor: true, askAvailable: !!draft.askAvailable } : {}),
   };
   return { ok: true, input };
 }
@@ -225,36 +242,38 @@ export async function openTaskForm(ctx) {
 
   const useDay = () => { w.every = false; w.range = false; };
 
-  // @ in the task name: an exact @A / @name followed by a space assigns at once; otherwise
-  // a list of suggestions follows the typing. Only the list repaints, so the caret stays put.
+  // @ in the note assigns the task: an exact @A / @name followed by a space assigns at once;
+  // otherwise suggestions follow the word before the caret. The mention stays in the note.
+  // Only the list repaints while typing, so the caret stays put.
   const paintMentions = () => {
     const box = body.querySelector('[data-role="mentions"]');
     if (box) mount(box, renderMentionList(draft.suggest, draft.mentionNote));
   };
-  const focusTitle = () => {
-    const input = body.querySelector('#task-title');
-    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  const focusNote = (caret) => {
+    const area = body.querySelector('#task-note');
+    if (area) { area.focus(); area.setSelectionRange(caret, caret); }
   };
-  const assignFromMention = (m, title) => {
-    const { draft: next, note } = applyMention(draft, m);
-    Object.assign(draft, next, { title, suggest: [], mentionNote: note });
+  const assignFromMention = (m, note, caret) => {
+    const { draft: next, note: switched } = applyMention(draft, m);
+    Object.assign(draft, next, { note, suggest: [], mentionNote: switched });
     paint();
-    focusTitle();
+    focusNote(caret);
   };
-  const onTitle = (value) => {
-    draft.title = value;
-    const typed = /(?:^|\s)@([\p{L}\p{N}_]+)\s$/u.exec(value);
+  const onNote = (value, caret) => {
+    draft.note = value;
+    const before = value.slice(0, caret);
+    const typed = /(?:^|\s)@([\p{L}\p{M}\p{N}_]+)\s$/u.exec(before);
     const exact = typed && exactMention(typed[1], users);
-    if (exact) { assignFromMention(exact, stripMention(value, typed[1]) + ' '); return; }
-    const partial = trailingMention(value);
+    if (exact) { assignFromMention(exact, value, caret); return; }
+    const partial = trailingMention(before);
     draft.suggest = partial === null ? [] : mentionSuggestions(partial, users);
     paintMentions();
   };
 
   sheet.el.addEventListener('input', (ev) => {
     const { name, value } = ev.target;
-    if (name === 'title') { onTitle(value); return; }
-    if (['note', 'assigneeUser'].includes(name)) draft[name] = value;
+    if (name === 'note') { onNote(value, ev.target.selectionStart ?? value.length); return; }
+    if (['title', 'assigneeUser'].includes(name)) draft[name] = value;
     if (name === 'whenDate' && value) { useDay(); w.offset = Math.max(0, diffDays(today, value)); paint(); }
     if (name === 'whenFrom' && value) { w.range = true; w.from = value; if (w.to < w.from) w.to = w.from; paint(); }
     if (name === 'whenTo' && value) { w.range = true; w.to = value; paint(); }
@@ -264,9 +283,12 @@ export async function openTaskForm(ctx) {
     'mention-pick': (el) => {
       const pick = (draft.suggest || []).find(s => s.kind === el.dataset.kind && (s.code ?? s.id) === el.dataset.value);
       if (!pick) return;
-      // Drop the half-typed "@par" from the name; the pick goes to Assign to.
-      const title = String(draft.title).replace(/(^|\s)@[\p{L}\p{N}_]*$/u, '$1').trimEnd();
-      assignFromMention(pick, title ? `${title} ` : '');
+      // Complete the half-typed "@par" in the note as @A / @LAM; the pick also goes to Assign to.
+      const area = body.querySelector('#task-note');
+      const caret = area?.selectionStart ?? String(draft.note).length;
+      const note = completeMention(draft.note, caret, pick);
+      const head = completeMention(String(draft.note).slice(0, caret), caret, pick);
+      assignFromMention(pick, note, head.length);
     },
     'assign-type': (el) => { draft.assignType = el.dataset.value; paint(); },
     'shift-toggle': (el) => {
@@ -291,6 +313,12 @@ export async function openTaskForm(ctx) {
     'when-from': () => { w.range = true; paint(); openPicker(body, 'whenFrom'); },
     'when-to': () => { w.range = true; paint(); openPicker(body, 'whenTo'); },
     priority: (el) => { draft.priority = Number(el.dataset.value); paint(); },
+    'share-floor': () => {
+      draft.shareToFloor = !draft.shareToFloor;
+      if (!draft.shareToFloor) draft.askAvailable = false;
+      paint();
+    },
+    'ask-available': () => { draft.askAvailable = !draft.askAvailable; paint(); },
   });
   const save = createTaskSaver(ctx.store, () => draft, (b) => { busy = b; if (b) { error = ''; paint(); } }, today);
   delegate(sheet.el, 'submit', {

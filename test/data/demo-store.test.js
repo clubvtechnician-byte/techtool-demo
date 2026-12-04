@@ -33,6 +33,143 @@ test('anyone can tick a task given to someone else', async () => {
   assert.equal(board.reports.find(r => r.occId === occ.id).authorName, 'DUNG');
 });
 
+test('anyone can send a ticket without logging in, and the shift is told', async () => {
+  const store = make();
+  await store.submitTicket({ text: 'Printer 2 jams\nBy Hoa, front desk' });
+  const [t] = await store.listTickets();
+  // The public page gets ticket fields only, nothing internal.
+  assert.deepEqual(Object.keys(t).sort(), ['doneAt', 'doneByName', 'id', 'status', 'submittedAt', 'text']);
+  assert.deepEqual([t.status, t.text], ['open', 'Printer 2 jams\nBy Hoa, front desk']);
+  await store.login('cuong', 'demo');
+  const item = (await store.listBoard(TODAY)).items.find(x => x.task.assignType === 'ticket');
+  assert.equal(item.task.title, 'Printer 2 jams');
+  assert.equal((await store.listNotifications())[0].text, 'Floor request: Printer 2 jams');
+});
+
+// ---- Share to Floor and Available (spec 7.8) ----
+const FLOOR_KEYS = ['askAvailable', 'askedAt', 'availableAt', 'doneAt', 'doneByName', 'dueDate', 'id', 'note', 'shift', 'status', 'title'];
+const shared = (over = {}) => ({
+  title: 'Move machine 12', note: '@dung check', assignType: 'person', assigneeUser: 'u-dung', shareToFloor: true, ...over,
+});
+const floorTold = async (store, name) => {
+  await store.login(name, 'demo');
+  return (await store.listNotifications()).filter(n => n.text === 'Floor: available for Move machine 12').length;
+};
+
+test('only shared tasks reach Floor, with public fields only', async () => {
+  const store = await as('binh');
+  await store.createTask({ title: 'Internal', assignType: 'person', assigneeUser: 'u-dung' });
+  await store.createTask(shared());
+  await store.logout();
+  const list = await store.listFloorTasks();
+  assert.equal(list.length, 1);
+  assert.deepEqual(Object.keys(list[0]).sort(), FLOOR_KEYS);
+  assert.deepEqual([list[0].title, list[0].note, list[0].shift, list[0].status], ['Move machine 12', '@Mr Dung check', 'A', 'open']);
+  assert.equal(list[0].askedAt, NOW.toISOString());
+});
+
+test('askAvailable needs shareToFloor', async () => {
+  const store = await as('binh');
+  const t = await store.createTask({ title: 'X', assignType: 'person', assigneeUser: 'u-dung', askAvailable: true });
+  assert.deepEqual([t.shareToFloor, t.askAvailable], [false, false]);
+  const s = await store.createTask(shared({ askAvailable: true }));
+  assert.deepEqual([s.shareToFloor, s.askAvailable], [true, true]);
+});
+
+test('Floor ticks Available once and the maker and the assignee are told', async () => {
+  const store = await as('binh');
+  await store.createTask(shared({ askAvailable: true }));
+  await store.logout();
+  const [item] = await store.listFloorTasks();
+  await store.setFloorAvailable(item.id, true);
+  await store.setFloorAvailable(item.id, true);
+  assert.equal((await store.listFloorTasks())[0].availableAt, NOW.toISOString());
+  assert.equal(await floorTold(store, 'binh'), 1);
+  assert.equal(await floorTold(store, 'dung'), 1);
+  const occ = (await store.listBoard(TODAY)).items.find(x => x.occ.id === item.id).occ;
+  assert.equal(occ.availableAt, NOW.toISOString());
+});
+
+test('untick Available, then tick again, tells again', async () => {
+  const store = await as('binh');
+  await store.createTask(shared({ askAvailable: true }));
+  await store.logout();
+  const [item] = await store.listFloorTasks();
+  await store.setFloorAvailable(item.id, true);
+  await store.setFloorAvailable(item.id, false);
+  assert.equal((await store.listFloorTasks())[0].availableAt, null);
+  await store.setFloorAvailable(item.id, true);
+  assert.equal(await floorTold(store, 'dung'), 2);
+});
+
+test('Available is refused on unshared, not-asked, unknown and done tasks', async () => {
+  const store = await as('binh');
+  const plain = await store.createTask({ title: 'Internal', assignType: 'person', assigneeUser: 'u-dung' });
+  const onlyShared = await store.createTask(shared({ title: 'Only shared' }));
+  const asked = await store.createTask(shared({ title: 'Asked', askAvailable: true }));
+  const occOf = async id => (await store.listBoard(TODAY)).items.find(x => x.task.id === id).occ.id;
+  const [plainOcc, sharedOcc, askedOcc] = [await occOf(plain.id), await occOf(onlyShared.id), await occOf(asked.id)];
+  await store.tick(askedOcc);
+  await store.logout();
+  for (const id of [plainOcc, sharedOcc, 'nope']) {
+    await assert.rejects(store.setFloorAvailable(id, true), /This request is not open to Floor\./);
+  }
+  await assert.rejects(store.setFloorAvailable(askedOcc, true), /This task is already done\./);
+});
+
+test('a shared task done on night shift still reaches the morning Floor', async () => {
+  let at = new Date('2026-11-19T21:30:00Z'); // 04:30 on the 20th, club time: Shift C of the 19th
+  const store = make({ now: () => at });
+  await store.login('binh', 'demo');
+  const t = await store.createTask(shared());
+  const occ = (await store.listBoard('2026-11-19')).items.find(x => x.task.id === t.id).occ;
+  await store.tick(occ.id);
+  await store.logout();
+  at = new Date('2026-11-20T00:00:00Z'); // 07:00, the next duty day
+  const done = (await store.listFloorTasks()).find(x => x.id === occ.id);
+  assert.deepEqual([done?.status, done?.doneAt], ['done', '2026-11-19T21:30:00.000Z']);
+  at = new Date('2026-11-27T00:00:00Z'); // a week later it is gone
+  assert.equal((await store.listFloorTasks()).find(x => x.id === occ.id), undefined);
+});
+
+test('a done shared task shows done by display name today', async () => {
+  const store = await as('binh');
+  const t = await store.createTask(shared());
+  await store.login('dung', 'demo');
+  const occ = (await store.listBoard(TODAY)).items.find(x => x.task.id === t.id).occ;
+  await store.tick(occ.id);
+  await store.logout();
+  const [item] = await store.listFloorTasks();
+  assert.deepEqual([item.status, item.doneByName, item.doneAt], ['done', 'Mr Dung', NOW.toISOString()]);
+});
+
+test('a ticked ticket shows done by display name', async () => {
+  const store = make();
+  await store.submitTicket({ text: 'Fan loud in zone 3' });
+  await store.login('cuong', 'demo');
+  const item = (await store.listBoard(TODAY)).items.find(x => x.task.assignType === 'ticket');
+  await store.tick(item.occ.id);
+  await store.logout();
+  const [t] = await store.listTickets();
+  assert.deepEqual([t.status, t.doneByName], ['done', 'Mr Cuong']);
+  assert.ok(t.doneAt);
+});
+
+test('an empty ticket is refused', async () => {
+  await assert.rejects(make().submitTicket({ text: '  \n ' }), /Write what is wrong\./);
+});
+
+test('a member cannot delete a ticket, a manager can', async () => {
+  const store = make();
+  await store.submitTicket({ text: 'Spam' });
+  await store.login('dung', 'demo');
+  const id = (await store.listBoard(TODAY)).items.find(x => x.task.assignType === 'ticket').task.id;
+  await assert.rejects(store.deleteTask(id), /Not allowed/);
+  await store.login('binh', 'demo');
+  await store.deleteTask(id);
+  assert.deepEqual(await store.listTickets(), []);
+});
+
 test('double tick is serialized; untick restores the task', async () => {
   const store = await as('cuong');
   const { items } = await store.listBoard(TODAY);
@@ -315,6 +452,38 @@ test('an announcement reaches everyone else and is pinned', async () => {
   assert.equal((await store.listNotifications())[0].text, 'BINH: New mice arrive Friday');
   assert.equal((await store.getAnnouncement(a.id)).title, 'New mice arrive Friday');
   await assert.rejects(store.createAnnouncement({ title: '  ', pinDays: 0 }), /Give it a title\./);
+});
+
+test('an announcement pops up once for everyone but its author', async () => {
+  const store = await as('binh');
+  const a = await store.createAnnouncement({ title: 'New mice arrive Friday', pinDays: 0 });
+  assert.deepEqual(await store.listAnnouncementsToRead(), []);
+  await store.login('cuong', 'demo');
+  assert.deepEqual((await store.listAnnouncementsToRead()).map(x => x.id), [a.id]);
+  await store.markAnnouncementRead(a.id);
+  assert.deepEqual(await store.listAnnouncementsToRead(), []);
+  assert.equal(await store.unreadCount(), 0, 'its bell notification is read too');
+  await store.login('dung', 'demo');
+  assert.equal((await store.listAnnouncementsToRead()).length, 1);
+  await store.logout();
+  assert.deepEqual(await store.listAnnouncementsToRead(), []);
+});
+
+test('unread announcements pop up oldest first', async () => {
+  const store = await as('binh');
+  const first = await store.createAnnouncement({ title: 'First', pinDays: 0 });
+  const second = await store.createAnnouncement({ title: 'Second', pinDays: 0 });
+  await store.login('cuong', 'demo');
+  assert.deepEqual((await store.listAnnouncementsToRead()).map(x => x.id), [first.id, second.id]);
+});
+
+test('marking a deleted announcement read is harmless', async () => {
+  const store = await as('binh');
+  const a = await store.createAnnouncement({ title: 'Oops', pinDays: 0 });
+  await store.deleteAnnouncement(a.id);
+  await store.login('cuong', 'demo');
+  await store.markAnnouncementRead(a.id);
+  assert.deepEqual(await store.listAnnouncementsToRead(), []);
 });
 
 test('only the author or a manager can unpin', async () => {

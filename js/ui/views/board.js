@@ -5,7 +5,8 @@ import { can } from '../../core/permissions.js';
 import { boardOrder, taskTagParts, taskMainShifts, repeatSentence, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
 import { codePill } from '../code-pill.js';
 import { groupReports } from '../../core/report-groups.js';
-import { exactMention } from '../../core/mentions.js';
+import { floorFlag } from '../../core/floor.js';
+import { mentionParts } from '../../core/mentions.js';
 import { renderAnnouncementCard, handleAnnouncementAction } from './announcement.js';
 import { codeOn } from '../../core/roster-merge.js';
 import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
@@ -50,7 +51,10 @@ export function renderTask({ task, occ }, ctx) {
   const scale = textScale(task.priority, overdueDays(occ.dueDate, ctx.today));
   const heat = heatLevel(scale);
   const { codes, text } = taskTagParts(task, { userId: ctx.userId, usersById: ctx.usersById, today: ctx.today, occ });
-  const tag = codes.length ? html`${codes.map(codePill)}${text ? ` ${text}` : ''}` : text;
+  const flag = floorFlag(task, occ, ctx.nowIso ?? new Date().toISOString());
+  const tag = task.assignType === 'ticket'
+    ? html`<span class="ticket-badge">From Floor</span>${text && text !== 'From Floor' ? ` ${text}` : ''}`
+    : html`${codes.length ? html`${codes.map(codePill)}${text ? ` ${text}` : ''}` : text}${flag ? html` <span class="floor-flag">${flag}</span>` : ''}`;
   return html`
     <li class="task" data-heat="${heat}" style="--scale:${scale}">
       <button type="button" class="tick" data-action="tick" data-occ="${occ.id}" aria-label="Mark done: ${task.title}"></button>
@@ -72,19 +76,14 @@ function renderCheckedLine(r, canUndo, action, dataAttr, body) {
 
 // Report text with its @mentions highlighted: @A as a coloured shift pill, @NAME in bold teal.
 // Unknown @words stay plain; everything is escaped.
+// A person always shows by display name, whichever of their names was typed.
 export function renderMentionText(text, users) {
-  const parts = [];
-  let last = 0;
-  for (const m of String(text).matchAll(/(^|\s)@([\p{L}\p{N}_]+)/gu)) {
-    const known = exactMention(m[2], users);
-    if (!known) continue;
-    const at = m.index + m[1].length;
-    parts.push(text.slice(last, at));
-    parts.push(known.kind === 'shift' ? codePill(known.code) : html`<b class="mention">@${known.rosterName}</b>`);
-    last = at + 1 + m[2].length;
-  }
-  parts.push(text.slice(last));
-  return html`${parts}`;
+  return html`${mentionParts(String(text), users).map(p => {
+    if (!p.mention) return p.text;
+    if (p.mention.kind === 'shift') return codePill(p.mention.code);
+    const who = users.find(u => u.id === p.mention.id);
+    return html`<b class="mention">@${who?.displayName || p.mention.rosterName}</b>`;
+  })}`;
 }
 
 function renderReport(r, ctx, photoUrls) {
@@ -157,21 +156,24 @@ export function renderBoard({ items, reports, ctx, wide, timeline = null, photoU
 
 // ---- Browser wiring ---------------------------------------------------------
 const assignedTo = (task, usersById) => {
+  if (task.assignType === 'ticket') return 'Everyone (request from Floor)';
   if (task.assignType !== 'shifts') return usersById[task.assigneeUser]?.displayName ?? 'someone';
   const mains = taskMainShifts(task);
   return `${mains.length === 1 ? 'Shift' : 'Shifts'} ${mains.join(', ')}`;
 };
 
-function taskSheet(task, ctx, onDelete) {
+function taskSheet(task, occ, ctx, onDelete) {
   const canDelete = can(ctx.actor, 'content.edit', { ownerId: task.createdBy });
+  const flag = floorFlag(task, occ, ctx.nowIso ?? new Date().toISOString());
   const sheet = openSheet(html`
     <div class="sheet-body">
       <h2>${task.title}</h2>
-      ${task.note ? html`<p class="sheet-note">${task.note}</p>` : ''}
+      ${task.note ? html`<p class="sheet-note">${renderMentionText(task.note, Object.values(ctx.usersById ?? {}))}</p>` : ''}
       <dl class="detail">
         <dt>Assigned to</dt><dd>${assignedTo(task, ctx.usersById)}</dd>
         <dt>Repeat</dt><dd>${repeatSentence(task)}</dd>
         <dt>Priority</dt><dd>×${task.priority}<span class="muted"> ${priorityHelp(task.priority)}</span></dd>
+        ${flag ? html`<dt>Floor</dt><dd>Shared to Floor${task.askAvailable ? ` · ${flag}` : ''}</dd>` : ''}
       </dl>
       <div class="sheet-actions" data-role="actions">
         ${canDelete ? html`<button type="button" class="btn danger" data-action="delete-task">Delete task</button>` : ''}
@@ -270,7 +272,7 @@ function boardHandlers(ctx) {
       'photo-open': el => openPhotoViewer(el.src),
       'task-open': (el) => {
         const found = findTask(el.dataset.occ);
-        if (found) taskSheet(found.task, latest.ctx, task => attempt(() => store.deleteTask(task.id)));
+        if (found) taskSheet(found.task, found.occ, latest.ctx, task => attempt(() => store.deleteTask(task.id)));
       },
       'report-edit': (el) => {
         const rep = latest.reports.find(r => r.id === el.dataset.id);

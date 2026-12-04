@@ -28,7 +28,10 @@ const count = (s, re) => (s.match(re) || []).length;
 
 test('mentions in a report are highlighted and the rest is escaped', () => {
   const out = String(renderBoard(vm([], [report('m', 'u-cuong', 'note', { text: '@A <b>x</b> @BINH and @zz' })])));
-  assert.match(out, /<span class="code-pill" style="--code-bg:#60497A;--code-ink:#FFFFFF">A<\/span> &lt;b&gt;x&lt;\/b&gt; <b class="mention">@BINH<\/b> and @zz/);
+  // A person is shown by display name, whichever name was typed.
+  assert.match(out, /<span class="code-pill" style="--code-bg:#60497A;--code-ink:#FFFFFF">A<\/span> &lt;b&gt;x&lt;\/b&gt; <b class="mention">@Mr Binh<\/b> and @zz/);
+  const byDisplay = String(renderBoard(vm([], [report('n', 'u-cuong', 'note', { text: 'ask @MrBinh, @á' })])));
+  assert.match(byDisplay, /ask <b class="mention">@Mr Binh<\/b>, <span class="code-pill"[^>]*>A<\/span>/);
 });
 
 test('pinned announcements sit above today\'s tasks', () => {
@@ -110,6 +113,25 @@ test('without a roster every report sits under Other', () => {
   const out = String(renderBoard(vm([], [report('a', 'u-cuong')])));
   assert.match(out, /class="report-group-h"><span>Other<\/span>/);
   assert.match(out, /text a/);
+});
+
+test('a request from Floor on the board wears the From Floor badge', () => {
+  const ticket = item(task('tk', 'Printer 2 jams', { assignType: 'ticket', assigneeUser: undefined, note: 'Printer 2 jams\nBy Hoa' }), TODAY);
+  const out = String(renderBoard(vm([ticket])));
+  assert.match(out, /class="task-tag"><span class="ticket-badge">From Floor<\/span><\/span>/);
+  const late = item(task('tl', 'Old ticket', { assignType: 'ticket', assigneeUser: undefined }), '2026-11-20');
+  assert.match(String(renderBoard(vm([late]))), /class="ticket-badge">From Floor<\/span> Missed 3 days/);
+});
+
+test('a task waiting for Floor wears the label, then Available', () => {
+  const at = items => String(renderBoard({ ...vm(items), ctx: { ...ctxFor(member), nowIso: '2026-11-23T08:00:00Z' } }));
+  const asks = task('fa', 'Move machine 12', { shareToFloor: true, askAvailable: true });
+  const waiting = item(asks, TODAY);
+  assert.match(at([waiting]), /<span class="floor-flag">Waiting for Floor<\/span>/);
+  const ticked = { task: asks, occ: { ...waiting.occ, availableAt: '2026-11-23T07:05:00Z' } };
+  assert.match(at([ticked]), /<span class="floor-flag">Available · 14:05<\/span>/);
+  assert.match(at([item(task('fs', 'Clean zone 3', { shareToFloor: true }), TODAY)]), /<span class="floor-flag">Floor<\/span>/);
+  assert.doesNotMatch(at([mine]), /floor-flag/);
 });
 
 test('a task for a shift shows the code in its colour', () => {

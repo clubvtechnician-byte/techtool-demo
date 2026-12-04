@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderTaskForm, validateTaskDraft, createTaskSaver, defaultWhen, whenToInput, whenSummary, applyMention } from '../../js/ui/views/task-form.js';
+import { renderTaskForm, validateTaskDraft, createTaskSaver, defaultWhen, whenToInput, whenSummary, applyMention, completeMention } from '../../js/ui/views/task-form.js';
 import { renderReportForm } from '../../js/ui/views/report-form.js';
 import { renderAddMenu } from '../../js/ui/views/add-menu.js';
 import { fitWithin } from '../../js/ui/image.js';
@@ -38,6 +38,30 @@ test('validateTaskDraft reports the first failure', () => {
   assert.equal(validateTaskDraft({ title: 'X', assignType: 'shifts', shiftCodes: ['A'] }, T).input.priority, 1);
   assert.deepEqual(validateTaskDraft({ title: 'X', assignType: 'shifts', shiftCodes: ['A'], when: when({ every: true, days: [] }) }, T),
     { ok: false, error: 'Pick at least one day.' });
+});
+
+test('Available request shows only once Share to Floor is ticked', () => {
+  const off = String(renderTaskForm({ draft: {}, users, today: D }));
+  assert.match(off, /<legend>Floor<\/legend>/);
+  assert.match(off, /data-action="share-floor"[^>]*aria-checked="false"|aria-checked="false"[^>]*data-action="share-floor"/);
+  assert.match(off, />Share to Floor</);
+  assert.doesNotMatch(off, /ask-available|Available request/);
+  const on = String(renderTaskForm({ draft: { shareToFloor: true }, users, today: D }));
+  assert.match(on, /aria-checked="true"[^>]*data-action="share-floor"|data-action="share-floor"[^>]*aria-checked="true"/);
+  assert.match(on, /data-action="ask-available"/);
+  assert.match(on, />Available request</);
+  assert.match(on, /Floor ticks Available when this can be done\./);
+});
+
+test('a shared task\'s draft carries the Floor flags, an unshared one does not', () => {
+  const base = { title: 'Move machine 12', assignType: 'person', assigneeUser: 'u-an' };
+  const shared = validateTaskDraft({ ...base, shareToFloor: true, askAvailable: true }, T);
+  assert.deepEqual([shared.input.shareToFloor, shared.input.askAvailable], [true, true]);
+  const onlyShared = validateTaskDraft({ ...base, shareToFloor: true }, T);
+  assert.deepEqual([onlyShared.input.shareToFloor, onlyShared.input.askAvailable], [true, false]);
+  const plain = validateTaskDraft({ ...base, askAvailable: true }, T);
+  assert.equal('shareToFloor' in plain.input, false);
+  assert.equal('askAvailable' in plain.input, false);
 });
 
 test('validateTaskDraft builds a store-ready input', () => {
@@ -133,13 +157,20 @@ test('applyMention adds shifts and switches the kind of assignee', () => {
   assert.deepEqual([toPerson.draft.assignType, toPerson.draft.assigneeUser, toPerson.note], ['person', 'u-an', 'Switched to Person.']);
 });
 
-test('the @ suggestion list renders picks under the task name', () => {
-  const draft = { title: 'Fix @', suggest: [{ kind: 'shift', code: 'A' }, { kind: 'user', id: 'u-an', rosterName: 'AN', displayName: 'Mr An' }] };
+test('@ goes in the note: its suggestion list sits under the note, the task name has none', () => {
+  const draft = { note: 'Fix @', suggest: [{ kind: 'shift', code: 'A' }, { kind: 'user', id: 'u-an', rosterName: 'AN', displayName: 'Mr An' }] };
   const f = String(renderTaskForm({ draft, users, today: D }));
   assert.match(f, /data-action="mention-pick" data-kind="shift" data-value="A"/);
   assert.match(f, /data-action="mention-pick" data-kind="user" data-value="u-an"/);
-  assert.ok(f.indexOf('mention-pick') < f.indexOf('Note (optional)'));
+  assert.ok(f.indexOf('id="task-note"') < f.indexOf('mention-pick') && f.indexOf('mention-pick') < f.indexOf('Assign to'));
+  assert.match(f, /id="task-note"[^>]*placeholder="Type @A, @B, @C or @name to assign"/);
+  assert.doesNotMatch(f, /id="task-title"[^>]*placeholder/);
   assert.doesNotMatch(String(renderTaskForm({ draft: {}, users, today: D })), /mention-pick/);
+});
+
+test('picking from the note keeps the mention in the note as the roster name', () => {
+  assert.equal(completeMention('Ask @l', 6, { kind: 'user', id: 'u-lam', rosterName: 'LAM' }), 'Ask @LAM ');
+  assert.equal(completeMention('@á then', 2, { kind: 'shift', code: 'A' }), '@A  then');
 });
 
 test('a task given with @A is a shift task for A', () => {

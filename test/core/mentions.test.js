@@ -26,6 +26,17 @@ test('exactMention knows main shifts first, then roster names, any case', () => 
   assert.equal(exactMention('A3', users), null); // tasks go to main shifts only
 });
 
+test('a mention ignores Vietnamese accents and also knows display names', () => {
+  // A Vietnamese keyboard can turn "@a" into "@á" or "@lam" into "@lâm".
+  assert.deepEqual(exactMention('á', users), { kind: 'shift', code: 'A' });
+  assert.deepEqual(exactMention('Lâm', users), { kind: 'user', id: 'u-lam', rosterName: 'LAM' });
+  // A display name is matched without its spaces: @MrBinh is Mr Binh.
+  assert.deepEqual(exactMention('MrBinh', users), { kind: 'user', id: 'u-binh', rosterName: 'BINH' });
+  assert.deepEqual(mentionSuggestions('lâ', users).map(s => s.id), ['u-lam']);
+  assert.deepEqual(findMentions('ask @lâm and @á', users), { shifts: ['A'], userIds: ['u-lam'] });
+  assert.equal(trailingMention('fix @lâ'), 'lâ');
+});
+
 test('mentionSuggestions lists main shifts then people', () => {
   const all = mentionSuggestions('', users);
   assert.deepEqual(all.slice(0, 3), [{ kind: 'shift', code: 'A' }, { kind: 'shift', code: 'B' }, { kind: 'shift', code: 'C' }]);

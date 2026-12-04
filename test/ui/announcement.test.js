@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderAnnouncementForm, renderAnnouncementCard } from '../../js/ui/views/announcement.js';
+import { renderAnnouncementForm, renderAnnouncementCard, renderAnnouncementPopup } from '../../js/ui/views/announcement.js';
 import { renderAddMenu } from '../../js/ui/views/add-menu.js';
 
 const ann = { id: 'a1', author: 'u-binh', authorName: 'BINH', title: 'New <b>mice</b>', text: 'Cabinet 2', photos: [], createdAt: '2026-12-03T08:00:00Z', pinnedUntil: '2026-12-05T17:00:00.000Z' };
@@ -26,4 +26,12 @@ test('a card shows until when it is pinned, escapes text, and manage buttons onl
   assert.match(c, /data-action="ann-delete" data-id="a1"/);
   const other = String(renderAnnouncementCard(ann, { canManage: false, now: '2026-12-04T00:00:00Z' }));
   assert.doesNotMatch(other, /ann-unpin|ann-delete/);
+});
+
+test('the popup shows the announcement with only the read button', () => {
+  const p = String(renderAnnouncementPopup(ann, { now: '2026-12-04T00:00:00Z' }));
+  assert.match(p, /New &lt;b&gt;mice/);
+  assert.match(p, /Cabinet 2/);
+  assert.match(p, /<button[^>]*data-action="ann-read"[^>]*>I've read it<\/button>/); // fixed markup, not escaped
+  assert.doesNotMatch(p, /ann-edit|ann-delete|ann-unpin|data-action="close"/);
 });

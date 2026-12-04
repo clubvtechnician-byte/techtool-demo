@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shiftMembers, taskRecipients } from '../../js/core/notify.js';
+import { shiftMembers, taskRecipients, availableRecipients } from '../../js/core/notify.js';
 
 const D = '2026-12-03';
 const periods = [{
@@ -28,4 +28,13 @@ test('taskRecipients never includes the actor', () => {
   const forMe = { assignType: 'person', assigneeUser: 'u-an', startDate: D };
   assert.deepEqual(taskRecipients(forMe, { periods, users, actorId: 'u-an' }), []);
   assert.deepEqual(taskRecipients(forMe, { periods, users, actorId: 'u-binh' }), ['u-an']);
+});
+
+test('availableRecipients: the maker plus the person or the main shift on that day', () => {
+  const forPerson = { assignType: 'person', assigneeUser: 'u-an', createdBy: 'u-binh' };
+  assert.deepEqual(availableRecipients(forPerson, { periods, users, date: D }), ['u-binh', 'u-an']);
+  const forA = { assignType: 'shifts', shiftCodes: ['A'], createdBy: 'u-dung' };
+  assert.deepEqual(availableRecipients(forA, { periods, users, date: D }), ['u-dung', 'u-an', 'u-cuong']);
+  const byAnInA = { assignType: 'shifts', shiftCodes: ['A'], createdBy: 'u-an' };
+  assert.deepEqual(availableRecipients(byAnInA, { periods, users, date: D }), ['u-an', 'u-cuong']);
 });

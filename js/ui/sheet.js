@@ -19,7 +19,8 @@ export function confirmSheet(title, confirmLabel, onConfirm) {
   });
 }
 
-export function openSheet(content, { onClose } = {}) {
+// locked: Escape and a tap outside do nothing; only the sheet's own buttons close it.
+export function openSheet(content, { onClose, locked = false } = {}) {
   const opener = document.activeElement;
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
@@ -37,7 +38,7 @@ export function openSheet(content, { onClose } = {}) {
   }
 
   function onKey(ev) {
-    if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); if (!locked) close(); return; }
     if (ev.key !== 'Tab') return;
     // Keep keyboard focus inside the dialog.
     const items = [...el.querySelectorAll(FOCUSABLE)];
@@ -51,7 +52,7 @@ export function openSheet(content, { onClose } = {}) {
   // The second tap of a double tap on an opener lands on the new backdrop; it must not close the sheet.
   const backdropShield = createTapShield();
   backdropShield.hold();
-  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) backdropShield.run(close); });
+  backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop && !locked) backdropShield.run(close); });
   document.addEventListener('keydown', onKey, true);
   document.body.append(backdrop);
   (el.querySelector('[autofocus]') || el).focus();

@@ -117,6 +117,8 @@ export function taskMainShifts(task) {
 export function relationTo(task, userId, myCode) {
   if (task.assignType === 'person' && task.assigneeUser === userId) return 'mine';
   const myMain = mainShift(myCode);
+  // A ticket from another department is for whoever is working today.
+  if (myMain && task.assignType === 'ticket') return 'myShift';
   if (myMain && taskMainShifts(task).includes(myMain)) return 'myShift';
   return 'other';
 }
@@ -190,6 +192,7 @@ export function taskTagParts(task, { userId, usersById, today, occ }) {
   }
   const repeat = repeatLabel(task);
   if (task.assignType === 'shifts') return { codes: taskMainShifts(task), text: repeat };
+  if (task.assignType === 'ticket') return { codes: [], text: 'From Floor' };
   const who = task.assigneeUser === userId
     ? 'Assigned to you'
     : `Assigned to ${usersById[task.assigneeUser]?.displayName ?? 'someone'}`;

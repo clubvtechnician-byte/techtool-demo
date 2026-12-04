@@ -2,7 +2,7 @@
 import { html, mount, delegate } from '../dom.js';
 import { openSheet, toast } from '../sheet.js';
 import { renderPhotoPicker, bindPhotoPicker, revokePhotos, compressPhotos } from '../photo-picker.js';
-import { renderMentionList } from './task-form.js';
+import { renderMentionList, completeMention } from './task-form.js';
 import { trailingMention, mentionSuggestions } from '../../core/mentions.js';
 
 // vm: { text, photos: { url }[], suggest?: @ suggestions, error?, busy? }
@@ -58,8 +58,8 @@ export async function openReportForm(ctx) {
       const input = area();
       if (!pick || !input) return;
       const caret = input.selectionStart ?? state.text.length;
-      const before = state.text.slice(0, caret).replace(/@[\p{L}\p{N}_]*$/u, `@${pick.kind === 'shift' ? pick.code : pick.rosterName} `);
-      state.text = before + state.text.slice(caret);
+      const before = completeMention(state.text.slice(0, caret), caret, pick);
+      state.text = completeMention(state.text, caret, pick);
       state.suggest = [];
       input.value = state.text;
       paintMentions();

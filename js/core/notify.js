@@ -18,3 +18,12 @@ export function taskRecipients(task, { periods, users, actorId }) {
     : shiftMembers(periods, users, taskMainShifts(task), task.startDate);
   return [...new Set(ids)].filter(id => id && id !== actorId);
 }
+
+// Who hears that the Floor said "available": the task's maker, plus its person or everyone in its
+// main shifts on `date` (the day the Floor ticked).
+export function availableRecipients(task, { periods, users, date }) {
+  const assigned = task.assignType === 'person'
+    ? [task.assigneeUser]
+    : shiftMembers(periods, users, taskMainShifts(task), date);
+  return [...new Set([task.createdBy, ...assigned])].filter(Boolean);
+}

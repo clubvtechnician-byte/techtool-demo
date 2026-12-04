@@ -12,3 +12,13 @@ export function pinnedUntil(postedAtIso, days) {
 export function isPinned(a, nowIso) {
   return !!a.pinnedUntil && nowIso < a.pinnedUntil;
 }
+
+// A new announcement pops up once for everyone but its author, until they press "I've read it",
+// and only for 7 calendar days, so someone back from a long leave is not met by a pile of old news.
+export const POPUP_DAYS = 7;
+
+export function needsPopup(a, userId, nowIso) {
+  return a.author !== userId
+    && !(a.readBy ?? []).includes(userId)
+    && nowIso < endOfCalendarDays(a.createdAt, POPUP_DAYS);
+}

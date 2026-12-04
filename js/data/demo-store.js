@@ -6,16 +6,19 @@ import { can } from '../core/permissions.js';
 import { validateTool } from '../core/tools.js';
 import { codeOn, upsertPeriod } from '../core/roster-merge.js';
 import { occurrencesToCreate, taskMainShifts } from '../core/tasks.js';
-import { taskRecipients, shiftMembers } from '../core/notify.js';
+import { taskRecipients, shiftMembers, availableRecipients } from '../core/notify.js';
+import { floorShiftOf, publicNote } from '../core/floor.js';
 import { findMentions } from '../core/mentions.js';
 import { recheckOptions, againOf } from '../core/recheck.js';
 import { canSeeProject, sortProjects } from '../core/projects.js';
-import { DEFAULT_PIN, pinnedUntil, isPinned } from '../core/announcements.js';
+import { ticketTitle } from '../core/tickets.js';
+import { DEFAULT_PIN, pinnedUntil, isPinned, needsPopup } from '../core/announcements.js';
 import { validateRequest, refreshApplied } from '../core/requests.js';
 import { uuid } from './uuid.js';
 
 const KEY = 'techtool.demo.v1';
 const MAX_PHOTOS = 4;
+const FLOOR_DONE_MS = 7 * 24 * 3600 * 1000;
 const NOT_ALLOWED = 'Not allowed';
 
 const denied = () => new Error(NOT_ALLOWED);
@@ -86,6 +89,14 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     }
   }
   const myNotes = (s, me) => (s.notifications ?? []).filter(n => n.recipient === me.id);
+
+  // Today's occurrences of repeating tasks are made when first listed. createdAt is when the Floor
+  // was first asked about one (spec 7.8, the "Tech asks" news).
+  const addFreshOccurrences = () => write((s) => {
+    const fresh = occurrencesToCreate(s.tasks, s.occs, today());
+    const at = now().toISOString();
+    for (const o of fresh) s.occs.push({ id: uuid(), ...o, status: 'open', doneBy: null, doneAt: null, createdAt: at });
+  }, { auth: false, notify: false });
 
   // @ mentions in a report: the people named and everyone in the main shifts named, on the
   // report's duty day. rep.notified remembers who was told, so an edit only tells newcomers.
@@ -184,10 +195,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
 
     // ---- Board: tasks and reports ----
     listBoard: async date => {
-      await write(s => {
-        const fresh = occurrencesToCreate(s.tasks, s.occs, today());
-        for (const o of fresh) s.occs.push({ id: uuid(), ...o, status: 'open', doneBy: null, doneAt: null });
-      }, { auth: false, notify: false });
+      await addFreshOccurrences();
       return read(s => ({
         items: s.occs
           // A period task's single occurrence shows from its first day, though it is due on its last.
@@ -204,6 +212,8 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       const task = {
         ...input, id: uuid(), createdBy: me.id, createdAt: now().toISOString(),
         priority: input.priority ?? 1, startDate: input.startDate ?? today(), repeat: input.repeat ?? 'none',
+        // Floor sees a task only when it is shared; it can only be asked "available?" when shared.
+        shareToFloor: !!input.shareToFloor, askAvailable: !!(input.shareToFloor && input.askAvailable),
       };
       s.tasks.push(task);
       const mains = taskMainShifts(task);
@@ -215,6 +225,83 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       });
       return task;
     }),
+
+    // ---- Tickets from other departments (no login) ----
+    // A ticket is a task for the whole team; everyone on a shift today is told.
+    submitTicket: ({ text }) => write((s) => {
+      const body = String(text ?? '').trim();
+      if (!body) throw new Error('Write what is wrong.');
+      const at = now().toISOString();
+      const task = {
+        id: uuid(), assignType: 'ticket', title: ticketTitle(body), note: body, repeat: 'none',
+        startDate: today(), priority: 1, createdBy: null, createdAt: at, submittedAt: at,
+      };
+      s.tasks.push(task);
+      pushNotes(s, shiftMembers(s.periods, s.users, ['A', 'B', 'C'], today()), {
+        kind: 'ticket', actor: null, actorName: 'Floor', refType: 'task', refId: task.id, date: today(),
+        text: `Floor request: ${task.title}`,
+      });
+      return { id: task.id };
+    }, { auth: false }),
+    // For the public page: ticket fields only, newest first; never anything else of the app.
+    listTickets: () => read(s => s.tasks
+      .filter(t => t.assignType === 'ticket')
+      .sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : a.submittedAt > b.submittedAt ? -1 : 0))
+      .map((t) => {
+        const occ = s.occs.find(o => o.taskId === t.id);
+        const done = occ?.status === 'done';
+        return {
+          id: t.id, text: t.note, submittedAt: t.submittedAt, status: done ? 'done' : 'open',
+          doneByName: done ? (byId(s.users, occ.doneBy)?.displayName ?? null) : null,
+          doneAt: done ? occ.doneAt : null,
+        };
+      })),
+    // For the Floor page: shared tasks only, as the Board shows them today plus those done in the last
+    // week (the page lists today's; its news strip needs the rest, e.g. one done on last night's shift).
+    // Exactly these fields; never priority, maker, assignee or anything else internal.
+    listFloorTasks: async () => {
+      await addFreshOccurrences();
+      return read((s) => {
+        const date = today();
+        const since = new Date(now().getTime() - FLOOR_DONE_MS).toISOString();
+        return s.occs.flatMap((occ) => {
+          const task = byId(s.tasks, occ.taskId);
+          if (!task?.shareToFloor) return [];
+          const done = occ.status === 'done';
+          const visible = done
+            ? !!occ.doneAt && occ.doneAt >= since
+            : (occ.showFrom ?? occ.dueDate) <= date;
+          if (!visible) return [];
+          return [{
+            id: occ.id, title: task.title, note: publicNote(task.note, s.users), dueDate: occ.dueDate,
+            shift: floorShiftOf(task, { periods: s.periods, users: s.users, date }),
+            status: done ? 'done' : 'open',
+            doneByName: done ? (byId(s.users, occ.doneBy)?.displayName ?? null) : null,
+            doneAt: done ? occ.doneAt : null,
+            askAvailable: !!task.askAvailable, availableAt: occ.availableAt ?? null, askedAt: occ.createdAt ?? null,
+          }];
+        });
+      });
+    },
+    // The Floor says a task can be done now (on) or takes that back (off). Telling tech happens once
+    // per "available"; taking it back tells nobody. The mark stays until the task is done.
+    setFloorAvailable: (occId, on) => write((s) => {
+      const occ = byId(s.occs, occId);
+      const task = occ && byId(s.tasks, occ.taskId);
+      if (!task?.shareToFloor || !task.askAvailable) throw new Error('This request is not open to Floor.');
+      if (occ.status === 'done') throw new Error('This task is already done.');
+      if (!on) {
+        occ.availableAt = null;
+        return { availableAt: null };
+      }
+      if (occ.availableAt) return { availableAt: occ.availableAt };
+      occ.availableAt = now().toISOString();
+      pushNotes(s, availableRecipients(task, { periods: s.periods, users: s.users, date: today() }), {
+        kind: 'available', actor: null, actorName: 'Floor', refType: 'task', refId: task.id, date: today(),
+        text: `Floor: available for ${task.title}`,
+      });
+      return { availableAt: occ.availableAt };
+    }, { auth: false }),
 
     // ---- Personal projects (never on the Board) ----
     createProject: ({ ownerId, title, note = '', visibility }) => write((s, me) => {
@@ -285,6 +372,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       const a = {
         id: uuid(), author: me.id, authorName: me.rosterName, title: t, text: String(text ?? '').trim(),
         photos: await putPhotos(photos), createdAt: at, pinnedUntil: pinnedUntil(at, Number(pinDays) || 0),
+        readBy: [],
       };
       s.announcements = [...(s.announcements ?? []), a];
       const everyoneElse = s.users.filter(u => u.active !== false && u.id !== me.id).map(u => u.id);
@@ -299,6 +387,22 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       return newestFirst((s.announcements ?? []).filter(a => isPinned(a, at)));
     }),
     getAnnouncement: id => read(s => (s.announcements ?? []).find(a => a.id === id) ?? null),
+    // The announcements still to pop up for me, oldest first (spec 7.9). Nobody sees who read what.
+    listAnnouncementsToRead: () => read((s) => {
+      const me = actorOf(s);
+      if (!me) return [];
+      const at = now().toISOString();
+      return (s.announcements ?? []).filter(a => needsPopup(a, me.id, at));
+    }),
+    // "I've read it": never pops up again for me, and its bell notification is read too.
+    markAnnouncementRead: id => write((s, me) => {
+      const a = (s.announcements ?? []).find(x => x.id === id);
+      if (a && !(a.readBy ?? []).includes(me.id)) a.readBy = [...(a.readBy ?? []), me.id];
+      const at = now().toISOString();
+      myNotes(s, me).forEach((n) => {
+        if (n.refType === 'announcement' && n.refId === id && !n.readAt) n.readAt = at;
+      });
+    }),
     unpinAnnouncement: id => write((s, me) => {
       const a = (s.announcements ?? []).find(x => x.id === id);
       if (!a) throw denied();

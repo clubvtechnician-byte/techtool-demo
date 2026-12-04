@@ -15,10 +15,11 @@ import { maintenanceView } from './views/maintenance.js';
 import { toolsView } from './views/tools.js';
 import { openAddMenu } from './views/add-menu.js';
 import { openNotifications } from './views/notifications.js';
-import { openAnnouncement } from './views/announcement.js';
+import { openAnnouncement, openAnnouncementPopup } from './views/announcement.js';
 import { accountView } from './views/account.js';
 import { adminUsersView } from './views/admin-users.js';
 import { adminRosterView } from './views/admin-roster.js';
+import { floorPageView } from './views/floor-page.js';
 
 // ---- Routes ---------------------------------------------------------------
 // A view is { title, tab, render(ctx, params) -> SafeHtml, handlers?(ctx) -> { click?, submit?, keydown?, input? },
@@ -35,6 +36,7 @@ const VIEWS = {
   'admin-users': adminUsersView,
   'admin-roster': adminRosterView,
   requests: requestsView,
+  floor: floorPageView,
   login: {
     title: 'Log in',
     tab: null,
@@ -49,7 +51,7 @@ function parseRoute(hash) {
   const [a, b, c] = parts;
   if (!a || (a === 'board' && !b)) return { name: 'board', params: {} };
   if (a === 'board' && parts.length === 2) return { name: 'board', params: { iso: b } };
-  if (parts.length === 1 && ['maintenance', 'account', 'requests', 'login'].includes(a)) return { name: a, params: {} };
+  if (parts.length === 1 && ['maintenance', 'account', 'requests', 'login', 'floor'].includes(a)) return { name: a, params: {} };
   if (a === 'tools' && parts.length <= 2) return { name: 'tools', params: { id: b } };
   if (a === 'roster' && b === 'day' && parts.length <= 3) return { name: 'roster-day', params: { iso: c } };
   if (a === 'roster' && b === 'month' && parts.length <= 3) return { name: 'roster-month', params: { month: c } };
@@ -120,9 +122,11 @@ async function paint(id) {
   if (id !== paintId) return;
 
   if (!route) { location.replace('#/board'); return; }
-  if (!ctx.session && route.name !== 'login') { navigate('#/login'); return; }
+  // Public views (the Floor page) open without logging in.
+  const isPublic = !!VIEWS[route.name]?.public;
+  if (!ctx.session && route.name !== 'login' && !isPublic) { navigate('#/login'); return; }
   // A temporary password must be replaced before anything else is reachable.
-  if (ctx.session?.mustChangePassword && route.name !== 'account') { navigate('#/account'); return; }
+  if (ctx.session?.mustChangePassword && route.name !== 'account' && !isPublic) { navigate('#/account'); return; }
   if (ctx.session && route.name === 'login') { navigate('#/board'); return; }
 
   // Same route while typing: hold the repaint until focus leaves the field.
@@ -136,7 +140,8 @@ async function paint(id) {
   current = { view, handlers: view.handlers ? view.handlers(ctx) : {} };
   paintedHash = location.hash;
   repaintPending = false;
-  if (route.name === 'login') {
+  // The login and public pages stand alone, without the app's frame.
+  if (route.name === 'login' || view.public) {
     mount(root, body);
     return;
   }
@@ -152,6 +157,27 @@ async function paint(id) {
   await paintTop(ctx);
   await view.afterMount?.(ctx, route.params);
   if (hadFocus) document.querySelector('[data-action="toggle-menu"]')?.focus();
+  showAnnouncementPopups(ctx);
+}
+
+// Read-once announcements (spec 7.9), one at a time, oldest first. Repaints while one is open (every
+// store write repaints) never open a second; with another sheet open, a later repaint tries again.
+let popupOpen = false;
+async function showAnnouncementPopups(ctx) {
+  if (popupOpen || !ctx.session || ctx.session.mustChangePassword) return;
+  if (document.querySelector('.sheet-backdrop')) return;
+  popupOpen = true;
+  try {
+    for (;;) {
+      const [next] = await store.listAnnouncementsToRead();
+      if (!next) break;
+      await openAnnouncementPopup(ctx, next);
+    }
+  } catch (err) {
+    console.error(err);
+  } finally {
+    popupOpen = false;
+  }
 }
 
 async function repaintTop({ focus = true } = {}) {

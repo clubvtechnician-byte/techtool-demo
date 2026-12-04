@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { endOfCalendarDays } from '../../js/core/dates.js';
-import { pinnedUntil, isPinned, PIN_CHOICES, DEFAULT_PIN } from '../../js/core/announcements.js';
+import { pinnedUntil, isPinned, PIN_CHOICES, DEFAULT_PIN, needsPopup, POPUP_DAYS } from '../../js/core/announcements.js';
 
 test('endOfCalendarDays ends at club midnight, counting the first day', () => {
   // 08:00 UTC is 15:00 in the club; one day ends at 00:00 club time next day (17:00 UTC).
@@ -23,4 +23,16 @@ test('isPinned turns off at the deadline', () => {
   assert.equal(isPinned(a, '2026-12-05T16:59:59.000Z'), true);
   assert.equal(isPinned(a, '2026-12-05T17:00:00.000Z'), false);
   assert.equal(isPinned({ pinnedUntil: null }, '2026-12-01T00:00:00Z'), false);
+});
+
+test('needsPopup: not for the author, not once read, and only for 7 calendar days', () => {
+  assert.equal(POPUP_DAYS, 7);
+  const a = { author: 'u-binh', readBy: ['u-dung'], createdAt: '2026-12-03T08:00:00Z' }; // 15:00 on the 3rd
+  assert.equal(needsPopup(a, 'u-binh', '2026-12-03T09:00:00Z'), false);
+  assert.equal(needsPopup(a, 'u-dung', '2026-12-03T09:00:00Z'), false);
+  assert.equal(needsPopup(a, 'u-cuong', '2026-12-03T09:00:00Z'), true);
+  assert.equal(needsPopup(a, 'u-cuong', '2026-12-09T16:59:00Z'), true);
+  assert.equal(needsPopup(a, 'u-cuong', '2026-12-09T17:00:00Z'), false); // 00:00 on the 10th, club time
+  // Saved before readBy existed.
+  assert.equal(needsPopup({ author: 'u-binh', createdAt: '2026-12-03T08:00:00Z' }, 'u-cuong', '2026-12-03T09:00:00Z'), true);
 });

@@ -109,6 +109,40 @@ export async function handleAnnouncementAction(ctx, action, id, { confirm = conf
   return false;
 }
 
+// The read-once popup (spec 7.9): the announcement and a single "I've read it" button.
+export function renderAnnouncementPopup(a, { now, photoUrls = {} }) {
+  return html`<div class="sheet-body ann-popup">
+    ${renderAnnouncementCard(a, { canManage: false, now, photoUrls })}
+    <div class="sheet-actions"><button type="button" class="btn btn-primary" data-action="ann-read" autofocus>I've read it</button></div>
+  </div>`;
+}
+
+// Shows one announcement until "I've read it" is pressed and saved. Escape and a tap outside do not
+// close it. Resolves once it is closed.
+export async function openAnnouncementPopup(ctx, a) {
+  const photos = createPhotoUrlCache();
+  const photoUrls = await photos.urls(ctx.store, a.photos || []);
+  return new Promise((resolve) => {
+    const sheet = openSheet(renderAnnouncementPopup(a, { now: new Date().toISOString(), photoUrls }),
+      { locked: true, onClose: () => { photos.releaseAll(); resolve(); } });
+    let saving = false;
+    delegate(sheet.el, 'click', {
+      'photo-open': el => openPhotoViewer(el.src),
+      'ann-read': async () => {
+        if (saving) return;
+        saving = true;
+        try {
+          await ctx.store.markAnnouncementRead(a.id);
+          sheet.close();
+        } catch (err) {
+          saving = false;
+          toast(err.message || 'Something went wrong');
+        }
+      },
+    });
+  });
+}
+
 // Opens one announcement (from the bell). Resolves to false when it no longer exists.
 export async function openAnnouncement(ctx, id) {
   const a = await ctx.store.getAnnouncement(id);
