@@ -10,13 +10,20 @@ const cap = s => s[0] + s.slice(1).toLowerCase();
 // Club wall-clock time (Asia/Ho_Chi_Minh is UTC+7 all year) as a UTC ISO instant.
 const at = (date, time = '05:00') => new Date(`${date}T${time}:00+07:00`).toISOString();
 
+const SEED_ROLE = {
+  AN: 'admin',
+  BINH: 'manager',
+  KHANH: 'supervisor',
+  MINH: 'asst_supervisor',
+};
+
 function seedUsers() {
   return FAKE_NAMES.map((name, i) => ({
     id: `u-${name.toLowerCase()}`,
     username: name.toLowerCase(),
     displayName: `Mr ${cap(name)}`,
     rosterName: name,
-    role: name === 'AN' ? 'admin' : name === 'BINH' ? 'manager' : 'member',
+    role: SEED_ROLE[name] ?? 'staff',
     phone: `0900 000 0${String(i + 1).padStart(2, '0')}`,
     password: 'demo',
     active: true,

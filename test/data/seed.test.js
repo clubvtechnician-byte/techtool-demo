@@ -17,7 +17,9 @@ test('seed users: roles, names and phones', () => {
   assert.equal(users.length, 10);
   assert.equal(users.find(u => u.rosterName === 'AN').role, 'admin');
   assert.equal(users.find(u => u.rosterName === 'BINH').role, 'manager');
-  assert.equal(users.filter(u => u.role === 'member').length, 8);
+  assert.equal(users.find(u => u.rosterName === 'KHANH').role, 'supervisor');
+  assert.equal(users.find(u => u.rosterName === 'MINH').role, 'asst_supervisor');
+  assert.equal(users.filter(u => u.role === 'staff').length, 6);
   const binh = users.find(u => u.username === 'binh');
   assert.equal(binh.displayName, 'Mr Binh');
   assert.equal(binh.password, 'demo');

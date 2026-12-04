@@ -143,22 +143,97 @@
   src: url(../fonts/be-vietnam-pro-latin-700-normal.woff2) format('woff2');
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
-:root {
-  --bg: #0F1720;
-  --surface: #16212C;
-  --surface-2: #1C2936;
-  --line: #243341;
-  --text: #E4ECF2;
-  --muted: #8396A8;
-  --accent: #22CDB4;
-  --accent-ink: #06231F;
-  --warn: #F2B144;
-  --danger: #F0705A;
+
+/* Tactile Ops Cockpit — Obsidian Dark (Default) */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0A0C10;
+  --bg-elev: #0E1117;
+  --surface: #12151C;
+  --surface-2: #181D27;
+  --surface-3: #1F2633;
+  --line: #252D3D;
+  --line-strong: #344056;
+  --text: #EEF2F7;
+  --muted: #8B97AD;
+
+  --accent: #38BDF8;
+  --accent-hover: #7DD3FC;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --accent-border: rgba(56, 189, 248, 0.35);
+  --accent-ink: #061824;
+
+  --warn: #F59E0B;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.4);
+
+  --danger: #F43F5E;
+  --danger-soft: rgba(244, 63, 94, 0.14);
+  --danger-border: rgba(244, 63, 94, 0.42);
+
+  --ok: #10B981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --ok-border: rgba(16, 185, 129, 0.38);
+
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.62);
+  --backdrop: rgba(4, 6, 10, 0.72);
+  --nav-glass: rgba(18, 21, 28, 0.92);
+  --ring-me: #FFFFFF;
 
   --font-display: 'Chakra Petch', 'Be Vietnam Pro', system-ui, sans-serif;
   --font-body: 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
 
-  --radius: 10px;
-  --gutter: 14px;
-  --shell-max: 1040px;
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --gutter: 16px;
+  --shell-max: 1280px;
+  --sidebar-w: 252px;
+  --bottom-nav-h: 66px;
+}
+
+/* Tactile Ops Cockpit — Daylight Ops (Optional Light Theme) */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F3F5F8;
+  --bg-elev: #E9EDF3;
+  --surface: #FFFFFF;
+  --surface-2: #EEF1F6;
+  --surface-3: #E3E9F2;
+  --line: #D8DFE9;
+  --line-strong: #BFC9D8;
+  --text: #0F172A;
+  --muted: #526075;
+
+  --accent: #0284C7;
+  --accent-hover: #0369A1;
+  --accent-soft: rgba(2, 132, 199, 0.11);
+  --accent-border: rgba(2, 132, 199, 0.34);
+  --accent-ink: #FFFFFF;
+
+  --warn: #D97706;
+  --warn-soft: rgba(217, 119, 6, 0.12);
+  --warn-border: rgba(217, 119, 6, 0.38);
+
+  --danger: #E11D48;
+  --danger-soft: rgba(225, 29, 72, 0.1);
+  --danger-border: rgba(225, 29, 72, 0.35);
+
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.11);
+  --ok-border: rgba(5, 150, 105, 0.35);
+
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 20px 44px rgba(15, 23, 42, 0.18);
+  --backdrop: rgba(15, 23, 42, 0.45);
+  --nav-glass: rgba(255, 255, 255, 0.94);
+  --ring-me: #0F172A;
 }

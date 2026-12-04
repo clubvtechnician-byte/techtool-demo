@@ -7,6 +7,8 @@ import { myTodo } from '../../core/tasks.js';
 import { renderTask, taskSheet } from './board.js';
 import { renderProjects, projectHandlers } from './projects.js';
 import { createTapShield } from '../tap-shield.js';
+import { icon } from '../icons.js';
+import { getTheme, setTheme } from '../theme.js';
 
 // A tick repaints the list, so a double tap must not tick the row that moves up.
 const todoShield = createTapShield();
@@ -22,46 +24,66 @@ export function todayShiftText(periods, rosterName, iso) {
   return sc ? `${code} ${fmtRange(sc)}` : code;
 }
 
-// vm: { user, shift, demo?, todo?: { items, ctx } (my tasks only, see myTodo), projects? (mine) }
-export function renderAccount({ user, shift, demo = true, todo = null, projects = null }) {
+// vm: { user, shift, demo?, todo?: { items, ctx } (my tasks only, see myTodo), projects? (mine), theme? }
+export function renderAccount({ user, shift, demo = true, todo = null, projects = null, theme = 'dark' }) {
+  const hasPrimary = Boolean(todo || projects);
   return html`<section class="account">
     <h1>Account</h1>
-    ${todo ? html`<section class="card account-card account-todo">
-      <h2>To-do list</h2>
-      ${todo.items.length
-        ? html`<ul class="task-list">${todo.items.map(i => renderTask(i, todo.ctx))}</ul>`
-        : html`<p class="muted">Nothing for you today</p>`}
-    </section>` : ''}
-    ${projects ? renderProjects({ title: 'Personal projects', projects, actor: user, canCreate: true }) : ''}
-    <form class="card account-card" data-action="profile-save" novalidate>
-      <h2>Profile</h2>
-      <div class="field"><label for="acc-name">Display name</label>
-        <input id="acc-name" name="displayName" type="text" value="${user.displayName}" autocomplete="name"></div>
-      <div class="field"><label for="acc-phone">Phone number</label>
-        <input id="acc-phone" name="phone" type="tel" value="${user.phone ?? ''}" autocomplete="tel">
-        <span class="muted field-hint">Everyone on the team can see this number to call you.</span></div>
-      <div class="account-facts">
-        <div><span class="muted">Roster name</span><strong>${user.rosterName}</strong></div>
-        <div><span class="muted">Today's shift</span><strong>${shift}</strong></div>
+    <div class="account-grid">
+      ${hasPrimary ? html`<div class="account-col">
+        ${todo ? html`<section class="card account-card account-todo">
+          <h2>To-do list</h2>
+          ${todo.items.length
+            ? html`<ul class="task-list">${todo.items.map(i => renderTask(i, todo.ctx))}</ul>`
+            : html`<p class="muted">Nothing for you today</p>`}
+        </section>` : ''}
+        ${projects ? renderProjects({ title: 'Personal projects', projects, actor: user, canCreate: true }) : ''}
+      </div>` : ''}
+      <div class="account-col">
+        <section class="card account-card">
+          <h2>Appearance</h2>
+          <div class="theme-cards" role="group" aria-label="Color theme">
+            <button type="button" class="theme-card" data-action="set-theme" data-theme="dark" aria-pressed="${theme !== 'light' ? 'true' : 'false'}">
+              ${icon('moon', 18)}
+              <span>Obsidian Dark</span>
+            </button>
+            <button type="button" class="theme-card" data-action="set-theme" data-theme="light" aria-pressed="${theme === 'light' ? 'true' : 'false'}">
+              ${icon('sun', 18)}
+              <span>Daylight Light</span>
+            </button>
+          </div>
+        </section>
+        <form class="card account-card" data-action="profile-save" novalidate>
+          <h2>Profile</h2>
+          <div class="field"><label for="acc-name">Display name</label>
+            <input id="acc-name" name="displayName" type="text" value="${user.displayName}" autocomplete="name"></div>
+          <div class="field"><label for="acc-phone">Phone number</label>
+            <input id="acc-phone" name="phone" type="tel" value="${user.phone ?? ''}" autocomplete="tel">
+            <span class="muted field-hint">Everyone on the team can see this number to call you.</span></div>
+          <div class="account-facts">
+            <div><span class="muted">Roster name</span><strong>${user.rosterName}</strong></div>
+            <div><span class="muted">Today's shift</span><strong>${shift}</strong></div>
+          </div>
+          <p class="form-error" role="alert" data-role="profile-error"></p>
+          <div class="sheet-actions"><button type="submit" class="btn btn-primary">Save profile</button></div>
+        </form>
+        <form class="card account-card" data-action="password-save" novalidate>
+          <h2>Change password</h2>
+          ${user.mustChangePassword ? html`<p class="account-notice" role="status">Set a new password to continue</p>` : ''}
+          <div class="field"><label for="acc-old">Current password</label>
+            <input id="acc-old" name="current" type="password" autocomplete="current-password"></div>
+          <div class="field"><label for="acc-new">New password</label>
+            <input id="acc-new" name="next" type="password" autocomplete="new-password"></div>
+          <div class="field"><label for="acc-confirm">Confirm new password</label>
+            <input id="acc-confirm" name="confirm" type="password" autocomplete="new-password"></div>
+          <p class="form-error" role="alert" data-role="password-error"></p>
+          <div class="sheet-actions"><button type="submit" class="btn btn-primary">Change password</button></div>
+        </form>
+        <div class="account-actions">
+          <button type="button" class="btn" data-action="logout">${icon('logout', 16)} Log out</button>
+          ${demo ? html`<button type="button" class="btn danger" data-action="demo-reset">Reset demo data</button>` : ''}
+        </div>
       </div>
-      <p class="form-error" role="alert" data-role="profile-error"></p>
-      <div class="sheet-actions"><button type="submit" class="btn btn-primary">Save profile</button></div>
-    </form>
-    <form class="card account-card" data-action="password-save" novalidate>
-      <h2>Change password</h2>
-      ${user.mustChangePassword ? html`<p class="account-notice" role="status">Set a new password to continue</p>` : ''}
-      <div class="field"><label for="acc-old">Current password</label>
-        <input id="acc-old" name="current" type="password" autocomplete="current-password"></div>
-      <div class="field"><label for="acc-new">New password</label>
-        <input id="acc-new" name="next" type="password" autocomplete="new-password"></div>
-      <div class="field"><label for="acc-confirm">Confirm new password</label>
-        <input id="acc-confirm" name="confirm" type="password" autocomplete="new-password"></div>
-      <p class="form-error" role="alert" data-role="password-error"></p>
-      <div class="sheet-actions"><button type="submit" class="btn btn-primary">Change password</button></div>
-    </form>
-    <div class="account-actions">
-      <button type="button" class="btn" data-action="logout">Log out</button>
-      ${demo ? html`<button type="button" class="btn danger" data-action="demo-reset">Reset demo data</button>` : ''}
     </div>
   </section>`;
 }
@@ -116,13 +138,14 @@ async function render(ctx) {
   const todo = { items: myTodo(board.items, todoCtx), ctx: todoCtx };
   latestTodo = todo;
   const projects = await ctx.store.listProjects(user.id);
-  return renderAccount({ user, shift: todayShiftText(periods, user.rosterName, ctx.today), todo, projects });
+  return renderAccount({ user, shift: todayShiftText(periods, user.rosterName, ctx.today), todo, projects, theme: getTheme() });
 }
 
 function handlers(ctx) {
   return {
     click: {
       ...projectHandlers(ctx, { ownerId: ctx.session.id }),
+      'set-theme': (el) => { setTheme(el.dataset.theme); ctx.refresh(); },
       async logout() { await ctx.store.logout(); ctx.navigate('#/login'); },
       // Ticking from the to-do works like the Board: the Done line still appears in reports.
       tick: el => todoShield.run(async () => {

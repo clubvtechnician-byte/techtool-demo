@@ -1,12 +1,13 @@
 // Notifications: the list behind the bell. Tapping one marks it read and opens what it is about.
 import { html, mount, delegate } from '../dom.js';
+import { icon } from '../icons.js';
 import { openSheet, toast } from '../sheet.js';
 import { fmtClubStamp as stamp } from '../../core/dates.js';
 
 // vm: { items: notification[] } newest first.
 export function renderNotifications({ items }) {
   return html`<div class="sheet-body">
-    <div class="notes-head"><h2>Notifications</h2>
+    <div class="notes-head"><h2>${icon('bell', 18)} Notifications</h2>
       ${items.some(n => !n.readAt) ? html`<button type="button" class="btn btn-small" data-action="notes-read-all">Mark all read</button>` : ''}
     </div>
     ${items.length

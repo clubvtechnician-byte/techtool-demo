@@ -5,7 +5,8 @@ import { dutyNow } from '../core/dates.js';
 import { codeOn } from '../core/roster-merge.js';
 import { can } from '../core/permissions.js';
 import { html, mount, delegate } from './dom.js';
-import { renderTopBar, renderTabs, renderFab, renderCrash, renderStorageBanner } from './views/shell.js';
+import { getTheme, setTheme, toggleTheme, applyTheme } from './theme.js';
+import { renderTopBar, renderSidebar, renderBottomNav, renderCrash, renderStorageBanner } from './views/shell.js';
 import { renderLogin, loginHandlers } from './views/login.js';
 import { boardView } from './views/board.js';
 import { rosterDayView, rosterMonthView } from './views/roster.js';
@@ -42,12 +43,13 @@ const VIEWS = {
   login: {
     title: 'Log in',
     tab: null,
-    render: () => renderLogin(),
+    render: () => renderLogin({ theme: getTheme(), demo: config.store === 'demo' }),
     handlers: loginHandlers,
   },
 };
 
 // ---- Boot -----------------------------------------------------------------
+applyTheme(getTheme());
 const root = document.getElementById('app');
 const store = await createStore(config);
 
@@ -87,16 +89,35 @@ function mountIfChanged(el, safe) {
   return true;
 }
 
-async function paintTop(ctx) {
+function navCaps(session) {
+  return {
+    canUsers: can(session, 'users.view') || can(session, 'permissions.manage'),
+    canUploadRoster: can(session, 'roster.upload'),
+    canRequests: can(session, 'requests.viewAll'),
+  };
+}
+
+async function paintTop(ctx, pre = null) {
   const el = document.getElementById('shell-top');
   if (!el || !ctx.session) return;
-  const periods = await store.listPeriods();
+  let todayCode;
+  let caps;
+  let unread;
+  if (pre) {
+    ({ todayCode, caps, unread } = pre);
+  } else {
+    const [periods, unreadCount] = await Promise.all([store.listPeriods(), store.unreadCount()]);
+    todayCode = codeOn(periods, ctx.session.rosterName, ctx.today);
+    caps = navCaps(ctx.session);
+    unread = unreadCount;
+  }
   mountIfChanged(el, renderTopBar({
     displayName: ctx.session.displayName,
-    todayCode: codeOn(periods, ctx.session.rosterName, ctx.today),
+    todayCode,
     menuOpen,
-    canAdmin: can(ctx.session, 'users.view'),
-    unread: await store.unreadCount(),
+    ...caps,
+    unread,
+    theme: getTheme(),
   }));
 }
 
@@ -145,16 +166,39 @@ async function paint(id) {
     mountIfChanged(root, body);
     return;
   }
+
+  const caps = navCaps(ctx.session);
+  const [periods, unread, pendingReqs] = await Promise.all([
+    store.listPeriods(),
+    store.unreadCount(),
+    caps.canRequests ? store.listRequests({ status: 'pending' }) : Promise.resolve([]),
+  ]);
+  if (id !== paintId) return;
+
+  const todayCode = codeOn(periods, ctx.session.rosterName, ctx.today);
+  const theme = getTheme();
+  const sidebarHtml = renderSidebar({
+    active: view.tab,
+    routeName: route.name,
+    displayName: ctx.session.displayName,
+    todayCode,
+    ...caps,
+    today: ctx.today,
+    theme,
+    pendingRequests: pendingReqs.length,
+  });
   const hadFocus = document.activeElement?.dataset?.action === 'toggle-menu';
   const fresh = mountIfChanged(root, html`
-    <div class="shell">
-      ${renderStorageBanner(store.info())}
-      <div id="shell-top"></div>
-      ${renderTabs(view.tab)}
-      <main class="shell-main" id="shell-main">${body}</main>
-      ${renderFab()}
+    <div class="shell-app">
+      ${sidebarHtml}
+      <div class="shell-column">
+        ${renderStorageBanner(store.info())}
+        <div id="shell-top"></div>
+        <main class="shell-main" id="shell-main">${body}</main>
+        ${renderBottomNav(view.tab)}
+      </div>
     </div>`);
-  await paintTop(ctx);
+  await paintTop(ctx, { todayCode, caps, unread });
   if (fresh) await view.afterMount?.(ctx, route.params);
   if (hadFocus) document.querySelector('[data-action="toggle-menu"]')?.focus();
   showAnnouncementPopups(ctx);
@@ -188,6 +232,8 @@ async function repaintTop({ focus = true } = {}) {
 const shellClick = {
   'toggle-menu': () => { menuOpen = !menuOpen; repaintTop(); },
   'close-menu': () => { menuOpen = false; repaintTop(); },
+  'toggle-theme': () => { toggleTheme(); refresh(); },
+  'set-theme': (el) => { setTheme(el.dataset.theme); refresh(); },
   add: async () => openAddMenu(await makeCtx()),
   'bell-open': async () => openNotifications(await makeCtx(), { openAnnouncement }),
   'crash-reload': () => location.reload(),
@@ -211,6 +257,7 @@ delegate(root, 'click', lookup('click', shellClick));
 delegate(root, 'submit', lookup('submit', {}));
 delegate(root, 'keydown', lookup('keydown', {}));
 delegate(root, 'input', lookup('input', {}));
+delegate(root, 'change', lookup('change', {}));
 
 // Close the menu on Escape or a click elsewhere.
 document.addEventListener('keydown', (ev) => {

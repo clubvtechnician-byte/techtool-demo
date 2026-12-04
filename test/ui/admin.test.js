@@ -20,22 +20,30 @@ const rowFor = (markup, user) => {
   return parts.find(p => p.startsWith(`${user.id}"`)) ?? '';
 };
 
-test('Users: row buttons follow can(), role buttons are Admin-only', () => {
+test('Users: row buttons follow can(), role selectors respect rank, and Role permissions tab is shown for leads', () => {
   const u = String(renderUsers({ actor: mgrU, users: [adminU, mgrU2, memberU] }));
   assert.equal(rowFor(u, adminU).includes('Reset password'), false);
   assert.equal(rowFor(u, mgrU2).includes('Reset password'), false);
   assert.equal(rowFor(u, memberU).includes('Reset password'), true);
-  assert.doesNotMatch(u, /Make manager/);
+  // Manager can assign lower roles (Supervisor, Asst. Supervisor, Staff), never Manager.
+  assert.match(rowFor(u, memberU), /data-action="user-role-select"/);
+  assert.doesNotMatch(rowFor(u, memberU), /value="manager"/);
+  assert.match(u, /Role permissions/);
+  // Admin can assign Manager as well as lower roles.
   const a = String(renderUsers({ actor: adminU, users: [adminU, mgrU2, memberU] }));
-  assert.match(a, /Remove manager/);
-  assert.match(rowFor(a, memberU), /Make manager/);
+  assert.match(rowFor(a, mgrU2), /data-action="user-role-select"/);
+  assert.match(rowFor(a, memberU), /value="manager"/);
+  // Permissions tab renders live switch matrix for configurable roles.
+  const permsView = String(renderUsers({ actor: mgrU, users: [adminU, mgrU2, memberU], tab: 'permissions', selectedRole: 'supervisor' }));
+  assert.match(permsView, /data-action="perm-toggle"[^>]*data-role-key="supervisor"/);
+  assert.match(permsView, /data-action="perm-reset"/);
 });
 
 test('Users: badges, lock state, escaping and the no-access message', () => {
   const a = String(renderUsers({ actor: adminU, users: [adminU, mgrU2, memberU] }));
   assert.match(rowFor(a, adminU), /Admin/);
   assert.match(rowFor(a, mgrU2), /Manager/);
-  assert.match(rowFor(a, memberU), /Member/);
+  assert.match(rowFor(a, memberU), /Staff/);
   assert.match(rowFor(a, memberU), /Locked/);
   assert.match(rowFor(a, memberU), /Unlock/);
   assert.doesNotMatch(rowFor(a, mgrU2), /Locked/);
@@ -66,7 +74,7 @@ test('Roster upload: error, saved log and no-access states', () => {
   assert.match(log, /a&lt;b&gt;\.xlsx/);
   assert.match(log, /14:05 Sat 28 Nov/);
   assert.match(log, /BINH/);
-  assert.match(log, /Choose Excel file/);
+  assert.match(log, /data-action="roster-choose"[\s\S]*?Select Excel roster/);
   assert.match(String(renderRosterUpload({ state: 'idle', uploads: [], denied: true })), /You don't have access to this page\./);
 });
 

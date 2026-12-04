@@ -4,6 +4,7 @@ import { openSheet, toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { copyText } from '../clipboard.js';
 import { isWebLink, validateTool } from '../../core/tools.js';
+import { icon } from '../icons.js';
 
 
 // Plain-text instructions: a run of "N." lines becomes one numbered list, other lines become paragraphs.
@@ -28,7 +29,7 @@ export function renderToolDetail({ tool, canManage }) {
   return html`<div class="tool-detail-body">
     <h2>${tool.name}</h2>
     <p class="muted tool-where">Download from the file server</p>
-    <div class="tool-path"><code>${tool.target}</code><button type="button" class="btn btn-small" data-action="tool-copy">Copy</button></div>
+    <div class="tool-path"><code>${tool.target}</code><button type="button" class="btn btn-small" data-action="tool-copy">Copy${icon('copy', 15)}</button></div>
     ${tool.instructions?.trim() ? html`<div class="tool-steps">${renderInstructions(tool.instructions)}</div>` : html`<p class="muted">No instructions yet.</p>`}
     ${canManage ? html`<div class="sheet-actions"><button type="button" class="btn btn-small" data-action="tool-edit" data-id="${tool.id}">Edit</button></div>` : ''}
   </div>`;
@@ -37,10 +38,11 @@ export function renderToolDetail({ tool, canManage }) {
 function renderTile(tool, { index, count, selected, canManage, arranging }) {
   const isLink = tool.type === 'url';
   const safe = isLink && isWebLink(tool.target);
-  const label = html`<span class="tool-name">${tool.name}</span><span class="tool-hint muted">${isLink ? 'Opens link' : 'Path'}</span>`;
+  const ico = html`<span class="tool-ico">${icon(isLink ? 'external' : 'folder', 18)}</span>`;
+  const label = html`${ico}<span class="tool-name">${tool.name}</span><span class="tool-hint muted">${isLink ? 'Opens link' : 'Path'}</span>`;
   let main;
   if (safe) main = html`<a href="${String(tool.target).trim()}" target="_blank" rel="noopener" class="tool-main">${label}</a>`;
-  else if (isLink) main = html`<div class="tool-main tool-plain"><span class="tool-name">${tool.name}</span><span class="tool-hint muted">${tool.target}</span></div>`;
+  else if (isLink) main = html`<div class="tool-main tool-plain">${ico}<span class="tool-name">${tool.name}</span><span class="tool-hint muted">${tool.target}</span></div>`;
   else main = html`<button type="button" class="tool-main" data-action="tool-open" data-id="${tool.id}"${selected ? html` aria-current="true"` : ''}>${label}</button>`;
   return html`<li class="tool-tile${selected ? ' selected' : ''}">
     ${main}
@@ -63,7 +65,7 @@ export function renderTools({ tools, selectedId, canManage, wide, arranging = fa
     <div class="tools-layout${wide ? ' wide' : ''}">
       <ul class="tool-grid">
         ${tools.map((t, i) => renderTile(t, { index: i, count: tools.length, selected: wide && selected?.id === t.id, canManage, arranging }))}
-        ${canManage ? html`<li class="tool-tile tool-add"><button type="button" class="tool-main" data-action="tool-add"><span class="tool-name">+ Add tool</span></button></li>` : ''}
+        ${canManage ? html`<li class="tool-tile tool-add"><button type="button" class="tool-main" data-action="tool-add"><span class="tool-ico">${icon('plus', 18)}</span><span class="tool-name">+ Add tool</span></button></li>` : ''}
       </ul>
       ${wide ? html`<aside class="tool-detail card" aria-label="Tool details">${selected
         ? renderToolDetail({ tool: selected, canManage })

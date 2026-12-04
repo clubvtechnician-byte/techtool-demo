@@ -70,3 +70,8 @@ test('exported text files hold no real roster names', { skip: !existsSync(nameMa
     assert.equal(hit, null, `${f} contains the real roster name ${hit?.[1]}`);
   }
 });
+
+test('the phone preview page is not published', () => {
+  // mobile.html is a developer-only phone-size preview, not part of the served app.
+  assert.ok(exportIgnored.has('mobile.html'), 'mobile.html should be export-ignored');
+});

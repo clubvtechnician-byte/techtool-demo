@@ -76,9 +76,10 @@ GitHub Pages picks it up within a few minutes.
 
 The demo shares its origin, `clubvtechnician-byte.github.io`, with rtp-web, so
 both share the browser's storage there. techtool only touches its own
-localStorage key (`techtool.demo.v1`) and IndexedDB database (`techtool-demo`).
-It must never clear storage wholesale, register a service worker, use
-CacheStorage or set cookies; `test/shared-origin.test.js` checks this.
+localStorage keys (`techtool.demo.v1`, `techtool.floor.seen`, `techtool.theme`)
+and IndexedDB database (`techtool-demo`). It must never clear storage wholesale,
+register a service worker, use CacheStorage or set cookies;
+`test/shared-origin.test.js` checks this.
 
 ## Demo accounts
 

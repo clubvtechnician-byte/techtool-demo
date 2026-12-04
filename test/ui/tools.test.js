@@ -89,3 +89,10 @@ test('editor labels follow the type and delete only exists for existing tools', 
   assert.match(edit, /data-action="tool-delete-open"/);
   assert.match(String(renderToolEditor({ isNew: false, confirming: true })), /tool-delete-confirm/);
 });
+
+test('tool tiles render folder vs external icon badges and copy button includes copy icon', () => {
+  const out = String(renderTools({ tools, selectedId: 'test', canManage: false, wide: true }));
+  assert.match(out, /class="tool-ico"><svg class="ico ico-folder"/);
+  assert.match(out, /class="tool-ico"><svg class="ico ico-external"/);
+  assert.match(out, /data-action="tool-copy">Copy<svg class="ico ico-copy"/);
+});

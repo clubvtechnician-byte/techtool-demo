@@ -34,17 +34,22 @@ export function dayTimelineVm(periods, users, today, nowOffset, me) {
 }
 
 // date (optional): makes my own bar, shift or day off, tappable (data-action="request-open").
-export function renderDayTimeline({ rows, nowPct, date = null }) {
-  return html`
+export function renderDayTimeline({ rows, nowPct, date = null, theme = 'dark' }) {
+  const hasShifts = rows.some(r => r.kind === 'shift');
+  const onNow = nowPct === null ? 0 : rows.filter(r => r.kind === 'shift' && r.state === 'now').length;
+  const spotlight = nowPct !== null && hasShifts
+    ? html`<div class="tl-spotlight"><span class="tl-spotlight-dot" aria-hidden="true"></span><span>${onNow ? `On shift now: ${onNow}` : 'No active shift now'}</span></div>`
+    : '';
+  return html`${spotlight}
     <div class="timeline">
       <div class="tl-axis" aria-hidden="true"><span></span><div>${AXIS.map((h, i) => html`<i style="left:${i * 25}%">${h}</i>`)}</div></div>
-      ${rows.some(r => r.kind === 'shift') ? '' : html`<p class="muted tl-empty">Nobody on shift today</p>`}
+      ${hasShifts ? '' : html`<p class="muted tl-empty">Nobody on shift today</p>`}
       ${rows.map(r => html`
           <div class="tl-row">
             <span class="tl-name${r.isMe ? ' is-me' : ''}">${r.userId ? html`<a href="#/person/${r.userId}">${r.name}</a>` : r.name}</span>
             <div class="tl-track">
               ${nowPct === null ? '' : html`<i class="tl-now" style="left:${nowPct}%"></i>`}
-              <span class="tl-bar is-${r.state}${r.isMe ? ' is-me' : ''}" style="left:${r.leftPct}%;width:${r.widthPct}%;${r.state === 'now' ? codeStyle(r.code) : softCodeStyle(r.code, DIM)}"${r.range ? html` title="${r.range}"` : ''}${r.isMe && date ? html` data-action="request-open" data-date="${date}" role="button" tabindex="0"` : ''}>${r.code}</span>
+              <span class="tl-bar is-${r.state}${r.isMe ? ' is-me' : ''}" style="left:${r.leftPct}%;width:${r.widthPct}%;${r.state === 'now' ? codeStyle(r.code) : softCodeStyle(r.code, DIM, theme)}"${r.range ? html` title="${r.range}"` : ''}${r.isMe && date ? html` data-action="request-open" data-date="${date}" role="button" tabindex="0"` : ''}>${r.code}</span>
             </div>
           </div>`)}
     </div>`;

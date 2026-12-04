@@ -9,3 +9,5 @@
 /test/fixtures/private export-ignore
 /test/fixtures/private/** export-ignore
 *.xlsx export-ignore
+# Developer-only phone-size preview, not part of the served app.
+/mobile.html export-ignore

@@ -6,6 +6,7 @@ import { can } from '../../core/permissions.js';
 import { parseRoster, workbookToAoa } from '../../core/roster-parse.js';
 import { clubWallClock, fmtDay } from '../../core/dates.js';
 import { fmtRange } from '../../core/shifts.js';
+import { icon } from '../icons.js';
 
 const NO_ACCESS = html`<section class="card"><p>You don't have access to this page.</p></section>`;
 
@@ -39,9 +40,13 @@ export function renderRosterUpload({ state, parsed, error = '', uploads = [], un
   if (denied) return NO_ACCESS;
   return html`<section class="admin-roster">
     <h1>Upload roster</h1>
-    <div class="card">
+    <div class="card account-card">
       <p class="muted">Choose the team's Excel roster. It is read on this device and shown here before anything is saved.</p>
-      <div class="sheet-actions"><button type="button" class="btn btn-primary" data-action="roster-choose"${busy || reading ? html` disabled` : ''}>Choose Excel file</button></div>
+      <button type="button" class="upload-zone" data-action="roster-choose"${busy || reading ? html` disabled` : ''}>
+        ${icon('upload', 24)}
+        <strong>${reading ? 'Reading Excel file…' : 'Select Excel roster (.xlsx / .xls)'}</strong>
+        <span class="muted">Parsed locally in your browser before saving</span>
+      </button>
       ${state === 'error' ? html`<p class="form-error" role="alert">${error}</p>` : ''}
     </div>
     ${state === 'preview' && parsed ? renderPreview(parsed, unlinkedNames, busy) : ''}

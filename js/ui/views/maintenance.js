@@ -3,10 +3,11 @@ import { html, mount, delegate } from '../dom.js';
 import { openSheet, toast } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { recheckOptions } from '../../core/recheck.js';
-import { fmtClubStamp } from '../../core/dates.js';
+import { dutyNow, diffDays, fmtClubStamp } from '../../core/dates.js';
 import { renderPhotoPicker, bindPhotoPicker, revokePhotos, compressPhotos } from '../photo-picker.js';
 import { createPhotoUrlCache } from '../photo-urls.js';
 import { createTapShield } from '../tap-shield.js';
+import { icon } from '../icons.js';
 import { openPhotoViewer } from './photo-viewer.js';
 
 const stamp = fmtClubStamp;
@@ -44,16 +45,71 @@ export function renderMachineList({ rows, query = '', today }) {
     : html`<p class="muted board-empty">No machine matches</p>`;
 }
 
-// vm: { rows, query, today, canManage, toRecheck? (null when I may not recheck), recheckOnly? }
-export function renderMaintenance({ rows, query = '', today, canManage, toRecheck = null, recheckOnly = false }) {
-  const wanted = new Set((toRecheck || []).map(x => x.machine.id));
-  const shown = toRecheck && recheckOnly ? rows.filter(r => wanted.has(r.machine.id)) : rows;
+function tileStatus(row, today) {
+  if (row.again) return { cls: 'is-again', sub: 'Again' };
+  if (!row.last) return { cls: 'is-stale', sub: 'Never' };
+  const lastDate = dutyNow(new Date(row.last.at)).dutyDate;
+  const refToday = today || dutyNow(new Date()).dutyDate;
+  const days = Math.max(0, diffDays(lastDate, refToday));
+  if (days > 14) return { cls: 'is-stale', sub: `${days}d` };
+  return { cls: 'is-fresh', sub: days === 0 ? 'Today' : `${days}d` };
+}
+
+// Compact spatial Matrix Grid sorted numerically by machine number.
+export function renderMachineGrid({ rows, query = '', today, toRecheckIds = null }) {
+  const shown = [...rows]
+    .filter(r => matches(r, query))
+    .sort((a, b) => a.machine.number - b.machine.number);
+  if (!shown.length) return html`<p class="muted board-empty">No machine matches</p>`;
+  const showRecheck = toRecheckIds !== null && toRecheckIds !== undefined;
+  return html`
+    <div class="matrix-legend" aria-label="Status legend">
+      <span><i class="legend-dot is-again" aria-hidden="true"></i>Again</span>
+      <span><i class="legend-dot is-stale" aria-hidden="true"></i>Stale</span>
+      <span><i class="legend-dot is-fresh" aria-hidden="true"></i>Fresh</span>
+      ${showRecheck ? html`<span><i class="legend-dot is-recheck" aria-hidden="true"></i>To recheck</span>` : ''}
+    </div>
+    <ul class="machine-grid">
+      ${shown.map((r) => {
+        const { cls, sub } = tileStatus(r, today);
+        const pendingRecheck = showRecheck && toRecheckIds.has(r.machine.id);
+        return html`<li>
+          <button type="button" class="machine-tile ${cls}" data-action="machine-history" data-id="${r.machine.id}" aria-label="Machine #${r.machine.number}">
+            ${pendingRecheck ? html`<span class="machine-tile-dot" aria-label="Pending recheck"></span>` : ''}
+            <span class="machine-tile-num">#${r.machine.number}</span>
+            <span class="machine-tile-sub">${sub}</span>
+          </button>
+        </li>`;
+      })}
+    </ul>`;
+}
+
+// vm: { rows, query, today, canManage, toRecheck? (null when I may not recheck), recheckOnly?, filter?, viewMode? }
+export function renderMaintenance({ rows, query = '', today, canManage, toRecheck = null, recheckOnly = false, filter = 'all', viewMode = 'list' }) {
+  const effectiveFilter = recheckOnly ? 'recheck' : filter;
+  const toRecheckIds = toRecheck !== null ? new Set(toRecheck.map(x => x.machine.id)) : null;
+  const againCount = rows.filter(r => r.again).length;
+  let shown = rows;
+  if (effectiveFilter === 'recheck' && toRecheckIds) shown = rows.filter(r => toRecheckIds.has(r.machine.id));
+  else if (effectiveFilter === 'again') shown = rows.filter(r => r.again);
   return html`<section class="maint">
     <h1>Maintenance</h1>
-    ${toRecheck ? html`<button type="button" class="btn btn-small recheck-filter" data-action="recheck-filter" aria-pressed="${recheckOnly ? 'true' : 'false'}">To recheck (${toRecheck.length})</button>` : ''}
+    <div class="maint-controls">
+      <div class="filter-bar" role="group" aria-label="Filter machines">
+        <button type="button" class="filter-chip" data-action="maint-filter" data-filter="all" aria-pressed="${effectiveFilter === 'all' ? 'true' : 'false'}">All (${rows.length})</button>
+        <button type="button" class="filter-chip${againCount > 0 ? ' is-danger' : ''}" data-action="maint-filter" data-filter="again" aria-pressed="${effectiveFilter === 'again' ? 'true' : 'false'}">Again (${againCount})</button>
+        ${toRecheck !== null ? html`<button type="button" class="filter-chip recheck-filter" data-action="recheck-filter" aria-pressed="${effectiveFilter === 'recheck' ? 'true' : 'false'}">To recheck (${toRecheck.length})</button>` : ''}
+      </div>
+      <div class="view-toggle" role="group" aria-label="View mode">
+        <button type="button" data-action="maint-view" data-mode="list" aria-pressed="${viewMode !== 'grid' ? 'true' : 'false'}">${icon('list', 16)} List</button>
+        <button type="button" data-action="maint-view" data-mode="grid" aria-pressed="${viewMode === 'grid' ? 'true' : 'false'}">${icon('grid', 16)} Grid</button>
+      </div>
+    </div>
     <div class="field"><label for="machine-search">Search by number</label>
       <input id="machine-search" type="search" inputmode="numeric" name="q" value="${query}" autocomplete="off" data-action="search"></div>
-    <div data-role="machine-list">${renderMachineList({ rows: shown, query, today })}</div>
+    <div data-role="machine-list">${viewMode === 'grid'
+      ? renderMachineGrid({ rows: shown, query, today, toRecheckIds })
+      : renderMachineList({ rows: shown, query, today })}</div>
     ${canManage ? html`<form class="machine-add" data-action="machine-add" novalidate>
       <h2>Add machine</h2>
       <div class="machine-add-row">
@@ -103,6 +159,7 @@ export function renderMachineHistory({ number, logs, photoUrls = {}, canManage, 
       </li>`;
     })}</ul>` : html`<p class="muted">No service logged yet</p>`}
     <div class="sheet-actions" data-role="actions">
+      <button type="button" class="btn btn-primary" data-action="history-done">Mark Done</button>
       ${canManage && !confirming ? html`<button type="button" class="btn danger" data-action="remove-open">Remove machine</button>` : ''}
       ${canManage && confirming ? html`<span class="muted">Remove machine #${number}?</span>
         <button type="button" class="btn danger" data-action="remove-confirm">Remove</button>
@@ -159,21 +216,25 @@ async function openHistorySheet(ctx, machine) {
   const { store, session } = ctx;
   const photoCache = createPhotoUrlCache();
   const state = { logs: [], photoUrls: {}, confirming: false };
-  const sheet = openSheet(html`<div data-role="body"></div>`, { onClose: () => photoCache.releaseAll() });
+  let closed = false;
+  const sheet = openSheet(html`<div data-role="body"></div>`, { onClose: () => { closed = true; photoCache.releaseAll(); } });
   const body = sheet.el.querySelector('[data-role="body"]');
   const canManage = can(session, 'machines.manage');
 
   function paint() {
+    if (closed) return;
     const focused = document.activeElement?.dataset?.action;
     mount(body, renderMachineHistory({ number: machine.number, logs: state.logs, photoUrls: state.photoUrls, canManage, confirming: state.confirming }));
     if (focused) body.querySelector(`[data-action="${focused}"]`)?.focus();
   }
   async function load() {
     const logs = await store.machineHistory(machine.id);
+    if (closed) return;
     state.photoUrls = await photoCache.urls(store, logs.flatMap(l => l.photos || []));
+    if (closed) { photoCache.releaseAll(); return; }
     const nowIso = new Date().toISOString();
     const latestId = logs.reduce((a, b) => (!a || b.at > a.at ? b : a), null)?.id;
-    const lead = session.role === 'manager' || session.role === 'admin';
+    const lead = can(session, 'content.moderate');
     state.logs = logs.map(l => ({
       ...l,
       // A rechecked Done can only be taken back by a manager or the admin.
@@ -187,6 +248,7 @@ async function openHistorySheet(ctx, machine) {
 
   delegate(sheet.el, 'click', {
     close: () => sheet.close(),
+    'history-done': () => { sheet.close(); openServiceSheet(ctx, machine); },
     'photo-open': el => openPhotoViewer(el.src),
     'history-undo': el => historyShield.run(() => attempt(async () => { await store.undoService(el.dataset.log); await load(); toast('Service undone'); })),
     review: el => historyShield.run(() => attempt(async () => {
@@ -210,19 +272,27 @@ async function openHistorySheet(ctx, machine) {
 // What the last render showed, so handlers can look machines up and re-filter.
 let latest = { rows: [], today: '', toRecheck: null };
 let query = '';
-let recheckOnly = false;
+let filter = 'all';
+let viewMode = 'list';
 
-const mayRecheck = s => s.role === 'manager' || s.role === 'admin' || s.canRecheck === true;
-// The rows the list shows: all, or only machines with a Done left to recheck.
-const visibleRows = () => (latest.toRecheck && recheckOnly
-  ? latest.rows.filter(r => latest.toRecheck.some(x => x.machine.id === r.machine.id))
-  : latest.rows);
+const mayRecheck = s => can(s, 'maintenance.recheck', { ownerId: '__probe__' });
+const toRecheckSet = () => (latest.toRecheck !== null ? new Set(latest.toRecheck.map(x => x.machine.id)) : null);
+// The rows the list/grid shows under the active filter.
+const visibleRows = () => {
+  if (filter === 'recheck' && latest.toRecheck !== null) {
+    const wanted = toRecheckSet();
+    return latest.rows.filter(r => wanted.has(r.machine.id));
+  }
+  if (filter === 'again') return latest.rows.filter(r => r.again);
+  return latest.rows;
+};
 
 async function renderView(ctx) {
   const rows = await ctx.store.listMachines();
   const toRecheck = mayRecheck(ctx.session) ? await ctx.store.listToRecheck() : null;
+  if (toRecheck === null && filter === 'recheck') filter = 'all';
   latest = { rows, today: ctx.today, toRecheck };
-  return renderMaintenance({ rows, query, today: ctx.today, canManage: can(ctx.session, 'machines.manage'), toRecheck, recheckOnly });
+  return renderMaintenance({ rows, query, today: ctx.today, canManage: can(ctx.session, 'machines.manage'), toRecheck, filter, viewMode });
 }
 
 function handlers(ctx) {
@@ -231,15 +301,27 @@ function handlers(ctx) {
     click: {
       'service-open': (el) => { const m = findMachine(el.dataset.id); if (m) openServiceSheet(ctx, m); },
       'machine-history': (el) => { const m = findMachine(el.dataset.id); if (m) openHistorySheet(ctx, m); },
-      'recheck-filter': () => { recheckOnly = !recheckOnly; ctx.refresh(); },
+      'maint-filter': (el) => {
+        const next = el.dataset.filter;
+        if (next === 'all' || next === 'again') { filter = next; ctx.refresh(); }
+      },
+      'recheck-filter': () => { filter = filter === 'recheck' ? 'all' : 'recheck'; ctx.refresh(); },
+      'maint-view': (el) => {
+        const next = el.dataset.mode === 'grid' ? 'grid' : 'list';
+        if (next !== viewMode) { viewMode = next; ctx.refresh(); }
+      },
     },
-    // Typing repaints only the list, so the field keeps its caret and focus. It filters the rows the
-    // page already has; the page itself refreshes them after every change.
+    // Typing repaints only the list/grid container, so the field keeps its caret and focus. It
+    // filters the rows the page already has; the page itself refreshes them after every change.
     input: {
       search: (el) => {
         query = el.value;
         const list = document.querySelector('[data-role="machine-list"]');
-        if (list) mount(list, renderMachineList({ rows: visibleRows(), query, today: ctx.today }));
+        if (list) {
+          mount(list, viewMode === 'grid'
+            ? renderMachineGrid({ rows: visibleRows(), query, today: ctx.today, toRecheckIds: toRecheckSet() })
+            : renderMachineList({ rows: visibleRows(), query, today: ctx.today }));
+        }
       },
     },
     submit: {

@@ -15,15 +15,15 @@ const describe = r => (r.kind === 'change'
 function renderRow(r, usersById, canDecide, busy) {
   const who = usersById?.[r.requester]?.displayName ?? r.requester;
   return html`
-    <li class="card req-row">
-      <div class="req-head"><b>${who}</b><span class="muted">${r.kind === 'change' ? 'Shift change' : 'Day off'}</span></div>
+    <li class="card req-row account-card">
+      <div class="req-head"><b>${who}</b><span class="role-badge">${r.kind === 'change' ? 'Shift change' : 'Day off'}</span></div>
       <p class="req-what">${describe(r)}</p>
       ${r.reason ? html`<p class="req-reason">${r.reason}</p>` : ''}
       <p class="req-status req-${r.status}">${statusText(r, usersById)}</p>
       ${r.status === 'pending' && canDecide ? html`
         <div class="sheet-actions">
-          <button type="button" class="btn btn-primary" data-action="decide" data-id="${r.id}" data-decision="approved"${busy ? html` disabled` : ''}>Approve</button>
-          <button type="button" class="btn" data-action="decide" data-id="${r.id}" data-decision="rejected"${busy ? html` disabled` : ''}>Reject</button>
+          <button type="button" class="btn btn-ok" data-action="decide" data-id="${r.id}" data-decision="approved"${busy ? html` disabled` : ''}>Approve</button>
+          <button type="button" class="btn danger" data-action="decide" data-id="${r.id}" data-decision="rejected"${busy ? html` disabled` : ''}>Reject</button>
         </div>` : ''}
     </li>`;
 }
@@ -32,10 +32,12 @@ function renderRow(r, usersById, canDecide, busy) {
 export function renderRequests({ list, filter, usersById = {}, canDecide = true, busy = false }) {
   const shown = filter === 'all' ? list : list.filter(r => r.status === filter);
   return html`
-    <section class="requests">
-      <h1>Requests</h1>
-      <div class="seg" role="group" aria-label="Filter requests">
-        ${FILTERS.map(([v, label]) => html`<button type="button" class="seg-btn" data-action="req-filter" data-value="${v}" aria-pressed="${filter === v ? 'true' : 'false'}">${label}</button>`)}
+    <section class="requests roster">
+      <div class="roster-bar">
+        <h1>Requests</h1>
+        <div class="seg" role="group" aria-label="Filter requests">
+          ${FILTERS.map(([v, label]) => html`<button type="button" class="seg-btn" data-action="req-filter" data-value="${v}" aria-pressed="${filter === v ? 'true' : 'false'}">${label}</button>`)}
+        </div>
       </div>
       ${shown.length === 0
         ? html`<p class="muted">No requests here.</p>`

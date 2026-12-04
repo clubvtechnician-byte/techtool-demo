@@ -2,16 +2,19 @@
 import { html, raw, delegate } from '../dom.js';
 import { openSheet, toast, confirmSheet } from '../sheet.js';
 import { can } from '../../core/permissions.js';
-import { boardOrder, taskTagParts, taskMainShifts, repeatSentence, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
+import { boardOrder, myTodo, taskTagParts, taskMainShifts, repeatSentence, textScale, overdueDays, heatLevel, priorityHelp } from '../../core/tasks.js';
 import { codePill } from '../code-pill.js';
 import { groupReports } from '../../core/report-groups.js';
 import { floorFlag } from '../../core/floor.js';
 import { mentionParts } from '../../core/mentions.js';
 import { renderAnnouncementCard, handleAnnouncementAction } from './announcement.js';
-import { codeOn } from '../../core/roster-merge.js';
+import { codeOn, shiftCodesOn } from '../../core/roster-merge.js';
+import { findShift, isLeave, fmtRange } from '../../core/shifts.js';
 import { dutyNow, fmtDay, fmtTime, addDays } from '../../core/dates.js';
 import { createPhotoUrlCache } from '../photo-urls.js';
 import { createTapShield } from '../tap-shield.js';
+import { getTheme } from '../theme.js';
+import { icon } from '../icons.js';
 import { openPhotoViewer } from './photo-viewer.js';
 import { renderDayTimeline, dayTimelineVm } from './day-timeline.js';
 
@@ -97,7 +100,7 @@ function renderReport(r, ctx, photoUrls) {
     const checked = r.review?.result === 'approve' ? html` · checked by <b>${r.review.byName}</b>`
       : r.review?.result === 'again' ? html` · redo asked by <b>${r.review.byName}</b>` : '';
     const what = r.machineNumber ? html`Machine #${r.machineNumber} done by <b>${r.authorName}</b>${checked}` : r.text;
-    const canUndo = can(ctx.actor, 'content.edit', { ownerId: r.author }) && (!r.review || ctx.actor?.role === 'manager' || ctx.actor?.role === 'admin');
+    const canUndo = can(ctx.actor, 'content.edit', { ownerId: r.author }) && (!r.review || can(ctx.actor, 'content.moderate'));
     return renderCheckedLine(r, canUndo, 'service-undo', 'data-log', html`${what}, <time>${time}</time>`);
   }
   const own = can(ctx.actor, 'content.edit', { ownerId: r.author });
@@ -113,28 +116,82 @@ function renderReport(r, ctx, photoUrls) {
   </li>`;
 }
 
-// vm: { items: { task, occ }[], reports, ctx, wide, timeline?, photoUrls?, pinned? (announcements) }
-export function renderBoard({ items, reports, ctx, wide, timeline = null, photoUrls = {}, pinned = [] }) {
+const FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'mine', label: 'Mine' },
+  { key: 'floor', label: 'From Floor' },
+  { key: 'overdue', label: 'Overdue' },
+];
+
+export function filterBoardItems(ordered, filter, ctx) {
+  if (filter === 'mine') return myTodo(ordered, { userId: ctx.userId, myCode: ctx.myCode, today: ctx.today });
+  if (filter === 'floor') return ordered.filter(i => i.task.assignType === 'ticket');
+  if (filter === 'overdue') return ordered.filter(i => overdueDays(i.occ.dueDate, ctx.today) > 0);
+  return ordered;
+}
+
+function renderShiftPulse({ ordered, ctx, filter }) {
+  const mineCount = myTodo(ordered, { userId: ctx.userId, myCode: ctx.myCode, today: ctx.today }).length;
+  const overdueCount = ordered.filter(i => overdueDays(i.occ.dueDate, ctx.today) > 0).length;
+  const floorCount = ordered.filter(i => i.task.assignType === 'ticket').length;
+  const shiftSub = ctx.myShiftRange || (ctx.myCode ? 'Scheduled today' : 'No shift today');
+  return html`
+    <section class="pulse-grid" aria-label="Shift pulse">
+      <a class="pulse-card" href="#/roster/day">
+        <span class="pulse-label">My shift</span>
+        <span class="pulse-value">${ctx.myCode ? codePill(ctx.myCode) : html`<span>—</span>`}</span>
+        <span class="pulse-sub">${shiftSub}</span>
+      </a>
+      <button type="button" class="pulse-card${filter === 'mine' ? ' is-active' : ''}" data-action="board-filter" data-filter="mine" aria-pressed="${filter === 'mine' ? 'true' : 'false'}">
+        <span class="pulse-label">My tasks</span>
+        <span class="pulse-value">${mineCount}</span>
+        <span class="pulse-sub">Mine &amp; my shift</span>
+      </button>
+      <button type="button" class="pulse-card${overdueCount > 0 ? ' is-danger' : ''}${filter === 'overdue' ? ' is-active' : ''}" data-action="board-filter" data-filter="overdue" aria-pressed="${filter === 'overdue' ? 'true' : 'false'}">
+        <span class="pulse-label">Overdue</span>
+        <span class="pulse-value">${overdueCount}</span>
+        <span class="pulse-sub">Needs attention</span>
+      </button>
+      <button type="button" class="pulse-card${floorCount > 0 ? ' is-warn' : ''}${filter === 'floor' ? ' is-active' : ''}" data-action="board-filter" data-filter="floor" aria-pressed="${filter === 'floor' ? 'true' : 'false'}">
+        <span class="pulse-label">From Floor</span>
+        <span class="pulse-value">${floorCount}</span>
+        <span class="pulse-sub">Open requests</span>
+      </button>
+    </section>`;
+}
+
+// vm: { items: { task, occ }[], reports, ctx, wide, timeline?, photoUrls?, pinned? (announcements), filter?, theme? }
+export function renderBoard({ items, reports, ctx, wide, timeline = null, photoUrls = {}, pinned = [], filter = 'all', theme = 'dark' }) {
   const isToday = ctx.date === ctx.today;
   const now = ctx.nowIso ?? new Date().toISOString();
   const pinnedBlock = pinned.length ? html`<section class="board-pinned" aria-label="Pinned announcements">
     ${pinned.map(a => renderAnnouncementCard(a, { canManage: can(ctx.actor, 'content.edit', { ownerId: a.author }), now, photoUrls }))}
   </section>` : '';
   const ordered = boardOrder(items, { userId: ctx.userId, myCode: ctx.myCode, today: ctx.today });
+  const active = FILTERS.some(f => f.key === filter) ? filter : 'all';
+  const filtered = filterBoardItems(ordered, active, ctx);
+  const overdueCount = ordered.filter(i => overdueDays(i.occ.dueDate, ctx.today) > 0).length;
+  const pulseBlock = renderShiftPulse({ ordered, ctx, filter: active });
   const tasks = html`
     <section class="board-tasks" aria-labelledby="board-tasks-h">
-      <h2 id="board-tasks-h">Today's tasks</h2>
-      ${ordered.length
-        ? html`<ul class="task-list">${ordered.map(i => renderTask(i, ctx))}</ul>`
-        : html`<p class="muted board-empty">Nothing to do today</p>`}
+      <div class="section-head">
+        <h2 id="board-tasks-h">Today's tasks <span class="count-pill">${filtered.length}</span></h2>
+      </div>
+      <div class="filter-bar" role="group" aria-label="Filter tasks">
+        ${FILTERS.map(f => html`<button type="button" class="filter-chip${f.key === 'overdue' && overdueCount > 0 ? ' is-danger' : ''}" data-action="board-filter" data-filter="${f.key}" aria-pressed="${active === f.key ? 'true' : 'false'}">${f.label}</button>`)}
+      </div>
+      ${filtered.length
+        ? html`<ul class="task-list">${filtered.map(i => renderTask(i, ctx))}</ul>`
+        : html`<p class="muted board-empty">${ordered.length ? 'No matching tasks' : 'Nothing to do today'}</p>`}
     </section>`;
   const reportBlock = html`
     <section class="board-reports" aria-labelledby="board-reports-h">
       <div class="reports-head">
         <h2 id="board-reports-h">${isToday ? html`Today's reports` : html`Reports, ${fmtDay(ctx.date)}`}</h2>
         <div class="day-nav">
-          <button type="button" class="btn btn-small" data-action="day-prev" data-date="${addDays(ctx.date, -1)}">‹ Previous day</button>
-          <button type="button" class="btn btn-small" data-action="day-next" data-date="${addDays(ctx.date, 1)}"${isToday ? raw(' disabled') : ''}>Next day ›</button>
+          <button type="button" class="btn btn-small" data-action="day-prev" data-date="${addDays(ctx.date, -1)}">${icon('chevronLeft', 15)} Previous day</button>
+          ${isToday ? '' : html`<button type="button" class="btn btn-small" data-action="day-today" data-date="${ctx.today}">Today</button>`}
+          <button type="button" class="btn btn-small" data-action="day-next" data-date="${addDays(ctx.date, 1)}"${isToday ? raw(' disabled') : ''}>Next day ${icon('chevronRight', 15)}</button>
         </div>
       </div>
       ${reports.length
@@ -147,11 +204,11 @@ export function renderBoard({ items, reports, ctx, wide, timeline = null, photoU
     </section>`;
   if (wide && timeline) {
     return html`<div class="board board-wide">
-      <aside class="board-side"><h2>Today's roster</h2>${renderDayTimeline(timeline)}</aside>
-      <div class="board-main">${pinnedBlock}${tasks}${reportBlock}</div>
+      <aside class="board-side"><h2>Today's roster</h2>${renderDayTimeline({ ...timeline, theme })}</aside>
+      <div class="board-main">${pulseBlock}${pinnedBlock}${tasks}${reportBlock}</div>
     </div>`;
   }
-  return html`<div class="board">${pinnedBlock}${tasks}${reportBlock}</div>`;
+  return html`<div class="board">${pulseBlock}${pinnedBlock}${tasks}${reportBlock}</div>`;
 }
 
 // ---- Browser wiring ---------------------------------------------------------
@@ -211,7 +268,7 @@ function editSheet(report, onSave) {
 }
 
 // The wide-layout listener is registered once; it always calls the latest refresh.
-const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 900px)') : null;
+const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 1080px)') : null;
 let refreshNow = () => {};
 let listening = false;
 function watchWide(refresh) {
@@ -223,6 +280,7 @@ function watchWide(refresh) {
 
 // What the last render showed, so handlers can look up tasks and reports.
 let latest = { items: [], reports: [], ctx: null };
+let activeFilter = 'all';
 // Tick, untick and service undo share one shield: after any of them, a double tap cannot act on
 // the row that slides under the finger. Handlers are rebuilt on every paint, so it lives here.
 const listShield = createTapShield();
@@ -239,18 +297,22 @@ async function renderBoardView(ctx, params) {
   const { reports } = dayBoard;
   const { items } = todayBoard ?? dayBoard;
   const usersById = Object.fromEntries(users.map(u => [u.id, u]));
+  const myCode = codeOn(periods, session.rosterName, ctx.today);
+  const myShift = myCode && !isLeave(myCode) ? findShift(shiftCodesOn(periods, ctx.today), myCode) : null;
+  const myShiftRange = myShift ? fmtRange(myShift) : null;
   const vmCtx = {
-    actor: session, userId: session.id, myCode: codeOn(periods, session.rosterName, ctx.today),
+    actor: session, userId: session.id, myCode, myShiftRange,
     today: ctx.today, date, usersById, nowOffset: ctx.nowOffset,
     // Each report sits under its writer's shift on the viewed day.
     codeOf: name => codeOn(periods, name, date),
   };
   const wide = !!wideQuery?.matches;
+  const theme = getTheme();
   const pinned = await store.listPinnedAnnouncements();
   const photoUrls = await boardPhotoUrls.urls(store, [...reports, ...pinned].flatMap(r => r.photos || []));
   latest = { items, reports, ctx: vmCtx };
   const timeline = wide ? dayTimelineVm(periods, users, ctx.today, ctx.nowOffset, session) : null;
-  return renderBoard({ items, reports, ctx: vmCtx, wide, timeline, photoUrls, pinned });
+  return renderBoard({ items, reports, ctx: vmCtx, wide, timeline, photoUrls, pinned, filter: activeFilter, theme });
 }
 
 function boardHandlers(ctx) {
@@ -263,7 +325,13 @@ function boardHandlers(ctx) {
   return {
     click: {
       'day-prev': goto,
+      'day-today': goto,
       'day-next': goto,
+      'board-filter': (el) => {
+        const next = el.dataset.filter || 'all';
+        activeFilter = next !== 'all' && activeFilter === next ? 'all' : next;
+        ctx.refresh();
+      },
       tick: el => listShield.run(() => attempt(async () => {
         const occId = el.dataset.occ;
         const title = findTask(occId)?.task.title ?? 'task';

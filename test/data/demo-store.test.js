@@ -7,6 +7,7 @@ import { createMemoryBlobDb } from '../../js/data/blob-db.js';
 import { createStore } from '../../js/data/store.js';
 import { parseRoster } from '../../js/core/roster-parse.js';
 import { winningPeriod, codeOn } from '../../js/core/roster-merge.js';
+import { can } from '../../js/core/permissions.js';
 
 const memStorage = () => {
   const m = new Map();
@@ -799,6 +800,31 @@ test('an uploaded roster wins all its dates over the seed period', async () => {
   assert.equal(winningPeriod(periods, '2026-11-24').uploadedBy, 'AN');
 });
 
+test('Manager and Admin can live-configure role permissions and assign lower roles', async () => {
+  const store = await as('binh');
+  // Manager can grant tools.manage to supervisor and revoke announcement.create from staff.
+  await store.setRolePermission('supervisor', 'tools.manage', true);
+  await store.setRolePermission('staff', 'announcement.create', false);
+  // Manager can promote cuong (staff) to asst_supervisor, but not to manager.
+  await store.setRole('u-cuong', 'asst_supervisor');
+  await assert.rejects(store.setRole('u-cuong', 'manager'), /Not allowed/);
+
+  // Supervisor khanh can now save a tool; staff dung cannot post an announcement.
+  await store.login('khanh', 'demo');
+  const saved = await store.saveTool({ name: 'Net check', type: 'path', target: '\\\\tech-files\\tools\\net', instructions: '' });
+  assert.equal(saved.name, 'Net check');
+
+  await store.login('dung', 'demo');
+  await assert.rejects(store.createAnnouncement({ title: 'Blocked' }), /Not allowed/);
+
+  // Resetting defaults restores announcement.create for staff.
+  await store.login('an', 'demo');
+  await store.resetRolePermissions();
+  await store.login('dung', 'demo');
+  const ann = await store.createAnnouncement({ title: 'Allowed again' });
+  assert.equal(ann.title, 'Allowed again');
+});
+
 // ---- Beta fixes: untick, photos, storage ----
 const myTaskOcc = async (store, title, assigneeUser) => {
   const t = await store.createTask({ title, assignType: 'person', assigneeUser });
@@ -1000,4 +1026,41 @@ test('when pruning trips over a damaged save, nothing is half pruned and login a
   assert.ok(saved().reports.some(r => r.text === 'Old note'), 'a failed prune changes nothing');
   await store.resetDemo();
   assert.equal(saved().logs.includes(null), false);
+});
+
+// ---- Five roles over data saved by an earlier version ----
+test('a demo saved before the five roles opens with members as Staff', async () => {
+  const backing = memStorage();
+  const store = await as('an', make({ storage: safeStorage(backing) }));
+  const saved = () => JSON.parse(backing.getItem('techtool.demo.v1'));
+  // Rewrite the saved state the way the old two-role version wrote it: everyone below the top two
+  // is 'member', and there is no role-permission table yet.
+  const old = saved();
+  for (const u of old.users) if (u.role !== 'admin' && u.role !== 'manager') u.role = 'member';
+  delete old.rolePermissions;
+  backing.setItem('techtool.demo.v1', JSON.stringify(old));
+
+  await store.login('cuong', 'demo');
+  const me = await store.session();
+  assert.equal(me.role, 'staff');
+  assert.equal(can(me, 'announcement.create'), true);
+  assert.equal(can(me, 'maintenance.recheck', { ownerId: 'u-binh' }), false);
+
+  await store.login('binh', 'demo');
+  const users = await store.listUsers();
+  assert.equal(users.some(u => u.role === 'member'), false);
+});
+
+test('a role permission change reaches the next read and never lands in the saved state', async () => {
+  const backing = memStorage();
+  const store = await as('binh', make({ storage: safeStorage(backing) }));
+  const saved = () => JSON.parse(backing.getItem('techtool.demo.v1'));
+  await store.setRolePermission('staff', 'maintenance.recheck', true);
+
+  await store.login('cuong', 'demo');
+  assert.equal(can(await store.session(), 'maintenance.recheck', { ownerId: 'u-binh' }), true);
+
+  const s = saved();
+  assert.equal(s.users.some(u => Object.prototype.hasOwnProperty.call(u, 'rolePerms')), false);
+  assert.equal(s.rolePermissions.staff['maintenance.recheck'], true);
 });

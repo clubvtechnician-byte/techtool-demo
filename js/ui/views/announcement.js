@@ -1,5 +1,6 @@
 // Announcements: a big message to the whole team, optionally pinned to the top of the Board.
 import { html, mount, delegate } from '../dom.js';
+import { icon } from '../icons.js';
 import { openSheet, toast, confirmSheet } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { fmtClubStamp } from '../../core/dates.js';
@@ -36,7 +37,7 @@ export function renderAnnouncementForm({ title = '', text = '', photos = [], pin
 export function renderAnnouncementCard(a, { canManage, now, photoUrls = {} }) {
   const pinned = isPinned(a, now);
   return html`<article class="ann">
-    <div class="ann-head"><span class="ann-flag">Announcement</span>${pinned ? html`<span class="ann-pin">Pinned until ${fmtClubStamp(a.pinnedUntil)}</span>` : ''}</div>
+    <div class="ann-head"><span class="ann-flag">${icon('megaphone', 14)}Announcement</span>${pinned ? html`<span class="ann-pin">Pinned until ${fmtClubStamp(a.pinnedUntil)}</span>` : ''}</div>
     <h3 class="ann-title">${a.title}</h3>
     <div class="report-head"><b>${a.authorName}</b> <time>${fmtClubStamp(a.createdAt)}</time></div>
     ${a.text ? html`<p class="report-body">${a.text}</p>` : ''}

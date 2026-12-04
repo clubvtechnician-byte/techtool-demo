@@ -5,9 +5,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const css = readFileSync(new URL('../../css/components.css', import.meta.url), 'utf8');
+const tokensCss = readFileSync(new URL('../../css/tokens.css', import.meta.url), 'utf8');
 const rule = selector => {
   const at = css.indexOf(`${selector} {`);
   return at < 0 ? null : css.slice(at, css.indexOf('}', at));
+};
+const tokenRule = selector => {
+  const at = tokensCss.indexOf(`${selector} {`);
+  return at < 0 ? null : tokensCss.slice(at, tokensCss.indexOf('}', at));
 };
 
 test('focus on my own roster bar changes the ring itself', () => {
@@ -51,4 +56,13 @@ test('a date input laid over its label covers the whole label and cannot be seen
   assert.match(r, /opacity:\s*0/);
   assert.match(r, /min-height:\s*0/);
   assert.doesNotMatch(r, /inset|pointer-events:\s*none/);
+});
+
+test('the date overlay follows the theme, not a fixed dark scheme', () => {
+  // color-scheme on the overlay would force the native picker dark even in light mode.
+  assert.doesNotMatch(rule('.when-pick .when-over') ?? '', /color-scheme/);
+  assert.doesNotMatch(rule('.when-hidden') ?? '', /color-scheme/);
+  // The scheme is set per theme on the root instead.
+  assert.match(tokenRule('[data-theme="dark"]') ?? '', /color-scheme:\s*dark/);
+  assert.match(tokenRule('[data-theme="light"]') ?? '', /color-scheme:\s*light/);
 });

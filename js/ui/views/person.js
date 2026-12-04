@@ -1,6 +1,7 @@
 // Person page: today's status, a Call link, and the next seven days.
 import { html } from '../dom.js';
 import { codePill } from '../code-pill.js';
+import { icon } from '../icons.js';
 import { codeOn, shiftCodesOn } from '../../core/roster-merge.js';
 import { findShift, isLeave, fmtRange } from '../../core/shifts.js';
 import { addDays, fmtDay } from '../../core/dates.js';
@@ -29,7 +30,14 @@ export function personVm(periods, user, today) {
   };
 }
 
-const BACK = html`<a class="back-link" href="#/roster/day">‹ Roster</a>`;
+const BACK = html`<a class="back-link" href="#/roster/day">${icon('chevronLeft', 16)} Roster</a>`;
+
+function initials(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  if (words.length === 1) return Array.from(words[0]).slice(0, 2).join('').toUpperCase();
+  return (Array.from(words[0])[0] + Array.from(words[words.length - 1])[0]).toUpperCase();
+}
 
 // What the tel: link dials: one leading + (international numbers) and digits, nothing else typed.
 function dialString(phone) {
@@ -47,11 +55,16 @@ export function renderPerson(vm) {
   return html`
     <div class="person">
       ${BACK}
-      <section class="card">
-        <h1>${user.displayName}</h1>
-        <p class="person-status">${vm.status.code ? codePill(vm.status.code) : ''} ${vm.status.text}</p>
+      <section class="card person-hero">
+        <div class="person-hero-top">
+          <div class="avatar" aria-hidden="true">${initials(user.displayName)}</div>
+          <div>
+            <h1>${user.displayName}</h1>
+            <p class="person-status">${vm.status.code ? codePill(vm.status.code) : ''} ${vm.status.text}</p>
+          </div>
+        </div>
         ${dial
-          ? html`<a class="btn btn-primary btn-big person-call" href="tel:${dial}">Call ${user.phone}</a>`
+          ? html`<a class="btn btn-ok btn-big person-call" href="tel:${dial}">${icon('phone', 18)}<span>Call ${user.phone}</span></a>`
           : html`<p class="muted">No phone number yet</p>`}
       </section>
       ${vm.projects ? renderProjects({ title: 'Projects', projects: vm.projects, actor: vm.actor, canCreate: !!vm.canCreate }) : ''}

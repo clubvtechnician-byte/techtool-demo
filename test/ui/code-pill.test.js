@@ -17,7 +17,9 @@ test('codeStyle is the two custom properties only', () => {
   assert.equal(codeStyle('OFF'), '--code-bg:#FFFF00;--code-ink:#0F1720');
 });
 
-test('softCodeStyle fades the colour into the card and re-picks the ink', () => {
-  assert.equal(softCodeStyle('A1'), '--code-bg:#2C7285;--code-ink:#FFFFFF');
-  assert.equal(softCodeStyle('OFF'), '--code-bg:#D0D309;--code-ink:#0F1720');
+test('softCodeStyle fades the colour into the active surface and re-picks the ink', () => {
+  assert.equal(softCodeStyle('A1', 0.8, 'dark'), '--code-bg:#2B6F82;--code-ink:#FFFFFF');
+  assert.equal(softCodeStyle('OFF', 0.8, 'dark'), '--code-bg:#D0D006;--code-ink:#0F1720');
+  assert.equal(softCodeStyle('A1', 0.8, 'light'), '--code-bg:#5A9EAF;--code-ink:#0F1720');
+  assert.equal(softCodeStyle('OFF', 0.8, 'light'), '--code-bg:#FFFF33;--code-ink:#0F1720');
 });

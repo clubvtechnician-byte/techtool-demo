@@ -1,9 +1,9 @@
 // Personal projects: never on the Board. Public ones show on their owner's page to everyone;
-// private ones only to their owner, managers and the admin.
-const isStaffLead = actor => actor?.role === 'manager' || actor?.role === 'admin';
+// private ones only to their owner and roles granted `projects.manage` (Admin/Manager + configured roles).
+import { can } from './permissions.js';
 
 export function canSeeProject(actor, p) {
-  return p.visibility === 'public' || p.owner === actor?.id || isStaffLead(actor);
+  return p.visibility === 'public' || p.owner === actor?.id || can(actor, 'projects.manage');
 }
 
 // Active before done, newest first within each.

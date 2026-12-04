@@ -40,3 +40,8 @@ test('the demo keeps its data under techtool names', () => {
   const demo = readFileSync(join(root, 'js/data/demo-store.js'), 'utf8');
   assert.match(demo, /const KEY = 'techtool\.demo\.v1';/);
 });
+
+test('the theme is kept under a techtool name', () => {
+  const theme = readFileSync(join(root, 'js/ui/theme.js'), 'utf8');
+  assert.match(theme, /THEME_KEY = 'techtool\.theme';/);
+});

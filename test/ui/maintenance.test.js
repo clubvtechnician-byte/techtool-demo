@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sortMachines, renderMaintenance, renderMachineList, renderServiceSheet, renderMachineHistory } from '../../js/ui/views/maintenance.js';
+import { sortMachines, renderMaintenance, renderMachineList, renderMachineGrid, renderServiceSheet, renderMachineHistory } from '../../js/ui/views/maintenance.js';
 
 const row = (number, at = null, byName = 'CUONG') => ({ machine: { id: `m-${number}`, number }, last: at ? { at, byName } : null });
 const rows = [
@@ -113,4 +113,62 @@ test('history shows review results and the two buttons only when allowed', () =>
   assert.doesNotMatch(out, /data-result="again" data-log="l1"/);
   assert.doesNotMatch(out, /data-log="l0"/);
   assert.match(out, /name="review-comment" data-log="l2"/);
+});
+
+test('renderMachineGrid sorts numerically, applies status classes, and shows recheck dot only for recheckers', () => {
+  const againRow = { ...row(33, '2026-11-18T08:00:00Z', 'LAM'), again: { logId: 'l', by: 'u-lam', byName: 'LAM', reviewerName: 'BINH', comment: 'Redo' } };
+  const sample = [
+    row(810), // never -> is-stale, Never
+    againRow, // again -> is-again, Again
+    row(5, '2026-11-20T08:00:00Z'), // today -> is-fresh, Today
+    row(12, '2026-11-15T08:00:00Z'), // 5d -> is-fresh, 5d
+    row(2, '2026-11-01T08:00:00Z'), // 19d -> is-stale, 19d
+  ];
+  const noRecheck = String(renderMachineGrid({ rows: sample, today: '2026-11-20', toRecheckIds: null }));
+  // Numeric order: #2 < #5 < #12 < #33 < #810
+  const pos = [2, 5, 12, 33, 810].map(n => noRecheck.indexOf(`>#${n}<`));
+  assert.ok(pos.every(p => p >= 0) && pos.every((p, i) => i === 0 || pos[i - 1] < p));
+  assert.match(noRecheck, /machine-tile is-stale"[^>]*data-id="m-2"[\s\S]*?>19d</);
+  assert.match(noRecheck, /machine-tile is-fresh"[^>]*data-id="m-5"[\s\S]*?>Today</);
+  assert.match(noRecheck, /machine-tile is-fresh"[^>]*data-id="m-12"[\s\S]*?>5d</);
+  assert.match(noRecheck, /machine-tile is-again"[^>]*data-id="m-33"[\s\S]*?>Again</);
+  assert.match(noRecheck, /machine-tile is-stale"[^>]*data-id="m-810"[\s\S]*?>Never</);
+  assert.doesNotMatch(noRecheck, /machine-tile-dot/);
+  assert.doesNotMatch(noRecheck, /legend-dot is-recheck/);
+
+  // Recheckers see the sky dot only on machines in their toRecheck set
+  const withRecheck = String(renderMachineGrid({ rows: sample, today: '2026-11-20', toRecheckIds: new Set(['m-12']) }));
+  assert.match(withRecheck, /legend-dot is-recheck/);
+  assert.equal((withRecheck.match(/machine-tile-dot/g) || []).length, 1);
+  assert.match(withRecheck, /data-id="m-12"[^>]*>\s*<span class="machine-tile-dot" aria-label="Pending recheck"><\/span>/);
+
+  // Substring search and empty state
+  const filtered = String(renderMachineGrid({ rows: sample, query: '1', today: '2026-11-20' }));
+  assert.match(filtered, />#12</);
+  assert.match(filtered, />#810</);
+  assert.doesNotMatch(filtered, />#5</);
+  assert.match(String(renderMachineGrid({ rows: sample, query: '999', today: '2026-11-20' })), /No machine matches/);
+});
+
+test('renderMaintenance supports Again filter pill and List/Grid view toggle', () => {
+  const againRow = { ...row(33, '2026-11-18T08:00:00Z', 'LAM'), again: { logId: 'l', by: 'u-lam', byName: 'LAM', reviewerName: 'BINH', comment: 'Redo' } };
+  const list = [row(5, '2026-11-19T08:00:00Z'), againRow];
+  const allOut = String(renderMaintenance({ rows: list, today: '2026-11-20', canManage: false }));
+  assert.match(allOut, /data-action="maint-filter" data-filter="all" aria-pressed="true">All \(2\)</);
+  assert.match(allOut, /filter-chip is-danger" data-action="maint-filter" data-filter="again" aria-pressed="false">Again \(1\)</);
+  assert.match(allOut, /data-action="maint-view" data-mode="list" aria-pressed="true"/);
+  assert.match(allOut, /data-action="maint-view" data-mode="grid" aria-pressed="false"/);
+  assert.match(allOut, /class="machine-list"/);
+
+  const againGrid = String(renderMaintenance({ rows: list, today: '2026-11-20', canManage: false, filter: 'again', viewMode: 'grid' }));
+  assert.match(againGrid, /data-action="maint-filter" data-filter="again" aria-pressed="true"/);
+  assert.match(againGrid, /data-action="maint-view" data-mode="grid" aria-pressed="true"/);
+  assert.match(againGrid, /class="machine-grid"/);
+  assert.match(againGrid, />#33</);
+  assert.doesNotMatch(againGrid, />#5</);
+});
+
+test('renderMachineHistory includes Mark Done action button', () => {
+  const out = String(renderMachineHistory({ number: 12, logs: [], photoUrls: {}, canManage: false, confirming: false }));
+  assert.match(out, /data-action="history-done">Mark Done<\/button>/);
 });

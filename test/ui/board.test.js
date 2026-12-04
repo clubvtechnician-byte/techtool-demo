@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderBoard, boardView } from '../../js/ui/views/board.js';
+import { renderBoard, filterBoardItems, boardView } from '../../js/ui/views/board.js';
 import { renderDayTimeline, dayTimelineVm } from '../../js/ui/views/day-timeline.js';
+import { softCodeStyle } from '../../js/ui/code-pill.js';
 
 const TODAY = '2026-11-23';
 const users = {
@@ -162,8 +163,8 @@ test('timeline renders bars, now line, off list and links', () => {
   }));
   assert.match(out, /class="tl-bar is-now is-me" style="left:0%;width:33.33%;--code-bg:#60497A;--code-ink:#FFFFFF"/);
   // Bars not on shift now are faded in JS (40% colour over the card), so old browsers without color-mix still draw them.
-  assert.match(out, /class="tl-bar is-off" style="left:0%;width:100%;--code-bg:#737A1A;--code-ink:#FFFFFF"/);
-  assert.match(out, /class="tl-bar is-past" style="left:0%;width:33.33%;--code-bg:#34314B;--code-ink:#FFFFFF"/);
+  assert.match(out, /class="tl-bar is-off" style="left:0%;width:100%;--code-bg:#717311;--code-ink:#FFFFFF"/);
+  assert.match(out, /class="tl-bar is-past" style="left:0%;width:33.33%;--code-bg:#312A42;--code-ink:#FFFFFF"/);
   assert.match(out, /tl-name is-me/);
   assert.match(out, /href="#\/person\/u-cuong"/);
   assert.match(out, /left:25%/);
@@ -182,7 +183,7 @@ test('blank codes get no row, unknown codes get a full-day row', () => {
   assert.equal(giang.kind, 'off');
   assert.equal(giang.code, 'XYZ');
   // The unknown-code grey, faded like every bar that is not on shift now.
-  assert.match(String(renderDayTimeline(vmOut)), /--code-bg:#324150/);
+  assert.match(String(renderDayTimeline(vmOut)), /--code-bg:#2F3946/);
 });
 
 test('dayTimelineVm builds rows from periods', () => {
@@ -215,6 +216,109 @@ test('heat 3 keeps a decomposed Vietnamese letter with its marks', () => {
   const t = item(task('t11', decomposed, { priority: 3 }), '2026-11-20');
   const out = String(renderBoard(vm([t])));
   assert.match(out, /hai th<span class="nowrap">ấ<svg class="flame"/);
+});
+
+test('renderDayTimeline supports light theme surface blending and On shift now spotlight', () => {
+  const shift = { code: 'A', kind: 'shift', leftPct: 0, widthPct: 33.33, range: '06:00–14:00' };
+  const lightOut = String(renderDayTimeline({
+    rows: [
+      { ...shift, name: 'CUONG', userId: 'u-cuong', state: 'now', isMe: true },
+      { ...shift, name: 'BINH', userId: 'u-binh', state: 'past', isMe: false },
+      offRow,
+    ],
+    nowPct: 25,
+    theme: 'light',
+  }));
+  assert.match(lightOut, /class="tl-spotlight"/);
+  assert.match(lightOut, /On shift now: 1/);
+  assert.ok(lightOut.includes(softCodeStyle('A', 0.4, 'light')));
+  assert.ok(lightOut.includes(softCodeStyle('OFF', 0.4, 'light')));
+  // Active shift now still uses vivid full colour.
+  assert.match(lightOut, /class="tl-bar is-now is-me" style="left:0%;width:33\.33%;--code-bg:#60497A;--code-ink:#FFFFFF"/);
+
+  // When shifts exist today but none are active right now.
+  const idleOut = String(renderDayTimeline({
+    rows: [{ ...shift, name: 'BINH', userId: 'u-binh', state: 'next', isMe: false }],
+    nowPct: 10,
+  }));
+  assert.match(idleOut, /No active shift now/);
+
+  // No spotlight when nowPct is null (other days) or when nobody has a shift row.
+  const noNow = String(renderDayTimeline({ rows: [{ ...shift, name: 'BINH', userId: 'u-binh', state: 'next', isMe: false }], nowPct: null }));
+  assert.doesNotMatch(noNow, /tl-spotlight/);
+  const onlyOff = String(renderDayTimeline({ rows: [offRow], nowPct: 20 }));
+  assert.doesNotMatch(onlyOff, /tl-spotlight/);
+});
+
+test('board renders Shift Pulse metrics using myTodo(), filter chips, and Today jump on past dates', () => {
+  const myPerson = item(task('p1', 'Check projector', { assigneeUser: 'u-cuong' }), TODAY);
+  const myShiftTask = item(task('s1', 'Shift A sweep', { assignType: 'shifts', shiftCodes: ['A'] }), TODAY);
+  const otherPerson = item(task('p2', 'Binh task', { assigneeUser: 'u-binh' }), TODAY);
+  const otherShift = item(task('s2', 'Shift B sweep', { assignType: 'shifts', shiftCodes: ['B'] }), TODAY);
+  const floorTicket = item(task('f1', 'Fix printer', { assignType: 'ticket', assigneeUser: undefined }), TODAY);
+  const overdueOther = item(task('o1', 'Late Binh task', { assigneeUser: 'u-binh', priority: 2 }), '2026-11-21');
+  const allItems = [myPerson, myShiftTask, otherPerson, otherShift, floorTicket, overdueOther];
+
+  const baseCtx = { ...ctxFor(member), myCode: 'A', myShiftRange: '06:00–14:00' };
+  const allOut = String(renderBoard({ ...vm(allItems), ctx: baseCtx, filter: 'all' }));
+
+  // Shift pulse strip sits at top with 4 tiles: My shift, My tasks (3: p1 + s1 + f1 via myTodo), Overdue (1), From Floor (1).
+  assert.match(allOut, /class="pulse-grid" aria-label="Shift pulse"/);
+  assert.match(allOut, /My shift[\s\S]*?>A<\/span>[\s\S]*?06:00–14:00/);
+  assert.match(allOut, /data-action="board-filter" data-filter="mine"[\s\S]*?My tasks[\s\S]*?class="pulse-value">3<\/span>/);
+  assert.match(allOut, /class="pulse-card is-danger" data-action="board-filter" data-filter="overdue"[\s\S]*?class="pulse-value">1<\/span>/);
+  assert.match(allOut, /class="pulse-card is-warn" data-action="board-filter" data-filter="floor"[\s\S]*?class="pulse-value">1<\/span>/);
+
+  // Filter chips render with aria-pressed state and count-pill reflects filtered length.
+  assert.match(allOut, /Today's tasks <span class="count-pill">6<\/span>/);
+  assert.match(allOut, /class="filter-chip" data-action="board-filter" data-filter="all" aria-pressed="true"/);
+  assert.doesNotMatch(allOut, /data-action="day-today"/);
+
+  // Mine filter matches myTodo() 1-to-1 (includes my person task, Shift A task, and Floor ticket; excludes Binh & Shift B).
+  const mineOut = String(renderBoard({ ...vm(allItems), ctx: baseCtx, filter: 'mine' }));
+  assert.match(mineOut, /Today's tasks <span class="count-pill">3<\/span>/);
+  assert.match(mineOut, /data-filter="mine" aria-pressed="true"/);
+  assert.match(mineOut, /Check projector/);
+  assert.match(mineOut, /Shift A sweep/);
+  assert.match(mineOut, /Fix printer/);
+  assert.doesNotMatch(mineOut, /Binh task/);
+  assert.doesNotMatch(mineOut, /Shift B sweep/);
+
+  // Floor filter shows only Floor tickets.
+  const floorOut = String(renderBoard({ ...vm(allItems), ctx: baseCtx, filter: 'floor' }));
+  assert.match(floorOut, /Today's tasks <span class="count-pill">1<\/span>/);
+  assert.match(floorOut, /Fix printer/);
+  assert.doesNotMatch(floorOut, /Check projector/);
+
+  // Overdue filter shows only overdue tasks.
+  const overdueOut = String(renderBoard({ ...vm(allItems), ctx: baseCtx, filter: 'overdue' }));
+  assert.match(overdueOut, /Today's tasks <span class="count-pill">1<\/span>/);
+  assert.match(overdueOut, /Late Binh task/);
+  assert.doesNotMatch(overdueOut, /Check projector/);
+
+  // Direct filterBoardItems verification.
+  assert.equal(filterBoardItems(allItems, 'all', baseCtx).length, 6);
+  assert.equal(filterBoardItems(allItems, 'mine', baseCtx).length, 3);
+  assert.equal(filterBoardItems(allItems, 'floor', baseCtx).length, 1);
+  assert.equal(filterBoardItems(allItems, 'overdue', baseCtx).length, 1);
+
+  // Past date shows Today jump button in day-nav; missing shift falls back cleanly and escapes dynamic values.
+  const pastOut = String(renderBoard({
+    ...vm([]),
+    ctx: { ...ctxFor(member), myCode: null, myShiftRange: '<b>06:00</b>', date: '2026-11-19' },
+  }));
+  assert.match(pastOut, /data-action="day-today" data-date="2026-11-23">Today<\/button>/);
+  assert.match(pastOut, /&lt;b&gt;06:00&lt;\/b&gt;/);
+  assert.doesNotMatch(pastOut, /<b>06:00<\/b>/);
+
+  // Wide board passes theme into renderDayTimeline.
+  const wideLight = String(renderBoard({
+    ...vm([]),
+    wide: true,
+    timeline: { rows: [offRow], nowPct: 10 },
+    theme: 'light',
+  }));
+  assert.ok(wideLight.includes(softCodeStyle('OFF', 0.4, 'light')));
 });
 
 test('today\'s Board asks the store for the day once', async () => {

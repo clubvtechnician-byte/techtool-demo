@@ -4,6 +4,7 @@ import { html, mount, delegate } from '../dom.js';
 import { openSheet, toast, confirmSheet } from '../sheet.js';
 import { can } from '../../core/permissions.js';
 import { sortProjects } from '../../core/projects.js';
+import { icon } from '../icons.js';
 
 function renderProject(p, actor) {
   const owns = can(actor, 'project.owner', { ownerId: p.owner });
@@ -11,7 +12,7 @@ function renderProject(p, actor) {
   return html`<li class="project${p.status === 'done' ? ' is-done' : ''}">
     <div class="project-head">
       <strong class="project-title">${p.title}</strong>
-      <span class="role-badge">${p.visibility === 'public' ? 'Public' : 'Private'}</span>
+      <span class="role-badge${p.visibility === 'public' ? ' badge-recheck' : ''}">${p.visibility === 'public' ? 'Public' : 'Private'}</span>
       ${p.status === 'done' ? html`<span class="role-badge badge-done">Done</span>` : ''}
     </div>
     ${p.note ? html`<p class="report-body">${p.note}</p>` : ''}
@@ -29,8 +30,8 @@ function renderProject(p, actor) {
 export function renderProjects({ title, projects, actor, canCreate }) {
   const list = sortProjects(projects);
   return html`<section class="card account-card projects">
-    <div class="tools-head"><h2>${title}</h2>
-      ${canCreate ? html`<button type="button" class="btn btn-small btn-primary" data-action="project-new">New project</button>` : ''}
+    <div class="tools-head"><h2>${title}${list.length ? html` <span class="count-pill">${list.length}</span>` : ''}</h2>
+      ${canCreate ? html`<button type="button" class="btn btn-small btn-primary" data-action="project-new">${icon('plus', 15)} New project</button>` : ''}
     </div>
     ${list.length ? html`<ul class="project-list">${list.map(p => renderProject(p, actor))}</ul>` : html`<p class="muted">No projects to show</p>`}
   </section>`;

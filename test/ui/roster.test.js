@@ -33,8 +33,8 @@ test('month grid: sticky name column, today header, leave cells, links, own cell
   const m = String(renderRosterMonth(vm));
   assert.match(m, /class="nm[^"]*sticky/);
   assert.match(m, /<th[^>]*class="[^"]*today/);
-  // Month cells use the colour faded 20% into the card (OFF #FFFF00 -> #D0D309).
-  assert.match(m, /style="--code-bg:#D0D309;--code-ink:#0F1720" class="[^"]*leave[^"]*">OFF</);
+  // Month cells use the colour faded 20% into the dark card #12151C (OFF #FFFF00 -> #D0D006).
+  assert.match(m, /style="--code-bg:#D0D006;--code-ink:#0F1720" class="[^"]*leave[^"]*">OFF</);
   assert.match(m, /href="#\/person\/u-an"/);
   assert.doesNotMatch(m, /href="#\/person\/undefined/);
   assert.match(m, /GHOST/);
@@ -168,4 +168,16 @@ test('person page: the Call link keeps one leading + and otherwise only digits',
   assert.match(call(' ++84 (90) 000-0003'), /href="tel:\+84900000003"/);
   assert.match(call('84+90'), /href="tel:8490"/);
   assert.doesNotMatch(call('+'), /tel:/);
+});
+
+test('month grid blends shift colours into light surface and shows Today jump on non-current month', () => {
+  const sameMonth = rosterMonthVm([period()], users, 2026, 11, { today: '2026-11-20', me, pendingDates: [] });
+  const lightHtml = String(renderRosterMonth({ ...sameMonth, theme: 'light' }));
+  // OFF #FFFF00 blended 80% into #FFFFFF -> #FFFF33.
+  assert.match(lightHtml, /style="--code-bg:#FFFF33;--code-ink:#0F1720" class="[^"]*leave[^"]*">OFF</);
+  assert.doesNotMatch(lightHtml, />Today<\/button>/);
+
+  const otherMonth = rosterMonthVm([period()], users, 2026, 10, { today: '2026-11-20', me, pendingDates: [] });
+  const otherHtml = String(renderRosterMonth(otherMonth));
+  assert.match(otherHtml, /data-action="month-go" data-month="2026-11">Today<\/button>/);
 });

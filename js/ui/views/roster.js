@@ -1,6 +1,8 @@
 // Roster: Day timeline and Month grid, each topped by its "Updated … by …" lines.
 import { html } from '../dom.js';
 import { softCodeStyle } from '../code-pill.js';
+import { getTheme } from '../theme.js';
+import { icon } from '../icons.js';
 import { renderDayTimeline, dayTimelineVm } from './day-timeline.js';
 import { winningPeriod, monthGrid } from '../../core/roster-merge.js';
 import { isLeave } from '../../core/shifts.js';
@@ -24,11 +26,13 @@ const dayHref = (iso, today) => (iso === today ? '#/roster/day' : `#/roster/day/
 // requestsCount: pending requests for managers; null hides the link (members never see it).
 function renderSeg(active, monthHref, requestsCount = null) {
   return html`
-    <nav class="seg roster-seg" aria-label="Roster view">
-      <a class="seg-btn" href="#/roster/day"${active === 'day' ? html` aria-current="page"` : ''}>Day</a>
-      <a class="seg-btn" href="${monthHref}"${active === 'month' ? html` aria-current="page"` : ''}>Month</a>
-    </nav>
-    ${requestsCount === null || requestsCount === undefined ? '' : html`<a class="btn btn-small roster-requests" href="#/requests">Requests (${requestsCount})</a>`}`;
+    <div class="roster-bar">
+      <nav class="seg roster-seg" aria-label="Roster view">
+        <a class="seg-btn" href="#/roster/day"${active === 'day' ? html` aria-current="page"` : ''}>Day</a>
+        <a class="seg-btn" href="${monthHref}"${active === 'month' ? html` aria-current="page"` : ''}>Month</a>
+      </nav>
+      ${requestsCount === null || requestsCount === undefined ? '' : html`<a class="btn btn-small roster-requests" href="#/requests">Requests (${requestsCount})</a>`}
+    </div>`;
 }
 
 // ---- Day ---------------------------------------------------------------------
@@ -62,7 +66,7 @@ export function renderRosterDay(vm) {
       <section class="card">
         <h2>${fmtDay(vm.date)}</h2>
         ${vm.timeline
-          ? renderDayTimeline(vm.timeline)
+          ? renderDayTimeline({ ...vm.timeline, theme: vm.theme ?? 'dark' })
           : html`<p class="muted roster-empty">No roster for this day yet.</p>`}
       </section>
     </div>`;
@@ -102,7 +106,7 @@ function renderCell(row, code, date, vm) {
   if (pending) classes.push('pending');
   if (row.isMe) classes.push('mine');
   // A cell with a code wears its Excel colour. class stays the last attribute so a cell reads class="…">CODE<.
-  const style = code ? html` style="${softCodeStyle(code)}"` : '';
+  const style = code ? html` style="${softCodeStyle(code, 0.8, vm.theme ?? 'dark')}"` : '';
   return row.isMe
     ? html`<td data-action="request-open" data-date="${date}" role="button" tabindex="0"${pending ? html` title="Request pending"` : ''}${style} class="${classes.join(' ')}">${code ?? ''}</td>`
     : html`<td${style} class="${classes.join(' ')}">${code ?? ''}</td>`;
@@ -110,14 +114,19 @@ function renderCell(row, code, date, vm) {
 
 export function renderRosterMonth(vm) {
   const hasData = vm.rows.length > 0;
+  const currentMonth = `${vm.year}-${pad(vm.month)}`;
+  const todayMonth = vm.today.slice(0, 7);
   return html`
     <div class="roster">
-      ${renderSeg('month', `#/roster/month/${vm.year}-${pad(vm.month)}`, vm.requestsCount)}
+      ${renderSeg('month', `#/roster/month/${currentMonth}`, vm.requestsCount)}
       ${hasData ? html`<div class="roster-updates">${vm.updates.map(u => html`<p class="muted roster-updated">${u}</p>`)}</div>` : ''}
       <div class="month-nav">
-        <button type="button" class="btn btn-small" data-action="month-go" data-month="${vm.prev}">‹ Prev</button>
+        <button type="button" class="btn btn-small" data-action="month-go" data-month="${vm.prev}">${icon('chevronLeft', 15)} Prev</button>
         <h2>${vm.label}</h2>
-        <button type="button" class="btn btn-small" data-action="month-go" data-month="${vm.next}">Next ›</button>
+        <div class="month-nav-right">
+          ${currentMonth !== todayMonth ? html`<button type="button" class="btn btn-small" data-action="month-go" data-month="${todayMonth}">Today</button>` : ''}
+          <button type="button" class="btn btn-small" data-action="month-go" data-month="${vm.next}">Next ${icon('chevronRight', 15)}</button>
+        </div>
       </div>
       ${hasData ? html`
         <div class="month-scroll">
@@ -157,7 +166,7 @@ async function loadRoster(ctx) {
 async function renderDayView(ctx, params) {
   const { periods, users, requestsCount } = await loadRoster(ctx);
   const date = params?.iso && ISO.test(params.iso) ? params.iso : ctx.today;
-  return renderRosterDay({ ...rosterDayVm(periods, users, { date, today: ctx.today, nowOffset: ctx.nowOffset, me: ctx.session }), requestsCount });
+  return renderRosterDay({ ...rosterDayVm(periods, users, { date, today: ctx.today, nowOffset: ctx.nowOffset, me: ctx.session }), requestsCount, theme: getTheme() });
 }
 
 async function renderMonthView(ctx, params) {
@@ -168,7 +177,7 @@ async function renderMonthView(ctx, params) {
   pendingScroll = { key, first: !existing || scrollState.routeKey !== key };
   if (!pendingScroll.first) scrollState.scrollLeft = existing.scrollLeft;
   const [year, month] = key.split('-').map(Number);
-  return renderRosterMonth({ ...rosterMonthVm(periods, users, year, month, { today: ctx.today, me: ctx.session, pendingDates }), requestsCount });
+  return renderRosterMonth({ ...rosterMonthVm(periods, users, year, month, { today: ctx.today, me: ctx.session, pendingDates }), requestsCount, theme: getTheme() });
 }
 
 function afterMonthMount() {

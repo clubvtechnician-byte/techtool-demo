@@ -28,6 +28,18 @@ test('an empty to-do says so', () => {
   assert.match(out, /Nothing for you today/);
 });
 
+test('account renders Appearance theme switcher cards with active aria-pressed state', () => {
+  const dark = String(renderAccount({ user, shift: '—', todo: { items: [], ctx: todoCtx }, theme: 'dark' }));
+  assert.match(dark, /class="account-grid"/);
+  assert.match(dark, /Appearance/);
+  assert.match(dark, /data-action="set-theme" data-theme="dark" aria-pressed="true"[\s\S]*?Obsidian Dark/);
+  assert.match(dark, /data-action="set-theme" data-theme="light" aria-pressed="false"[\s\S]*?Daylight Light/);
+
+  const light = String(renderAccount({ user, shift: '—', todo: { items: [], ctx: todoCtx }, theme: 'light' }));
+  assert.match(light, /data-action="set-theme" data-theme="dark" aria-pressed="false"/);
+  assert.match(light, /data-action="set-theme" data-theme="light" aria-pressed="true"/);
+});
+
 // Just enough of a browser for openSheet: what lands on the page is collected in `shown`.
 function fakeBrowser(shown) {
   const node = () => ({

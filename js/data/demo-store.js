@@ -2,7 +2,9 @@
 // Every method is async so a PocketBase-backed store can replace this one.
 import { buildSeed as defaultSeed } from './seed.js';
 import { addDays, dutyDateOf, dutyNow } from '../core/dates.js';
-import { can } from '../core/permissions.js';
+import {
+  can, normalizeRole, resolveRolePermissions, CONFIGURABLE_ROLES, PERMISSION_DEFS, assignableRoles,
+} from '../core/permissions.js';
 import { validateTool } from '../core/tools.js';
 import { codeOn, upsertPeriod } from '../core/roster-merge.js';
 import { occurrencesToCreate, taskMainShifts } from '../core/tasks.js';
@@ -23,7 +25,7 @@ const KEEP_DAYS = 90;
 const NOT_ALLOWED = 'Not allowed';
 
 const denied = () => new Error(NOT_ALLOWED);
-const publicUser = ({ password, ...rest }) => rest;
+const publicUser = ({ password, ...rest }) => ({ ...rest, role: normalizeRole(rest.role) ?? rest.role });
 const newestFirst = list => [...list].reverse();
 const byId = (list, id) => list.find(x => x.id === id);
 // One id -> task map per parsed state, so per-occurrence lookups stay cheap as tasks pile up.
@@ -49,6 +51,16 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     full = storage.setItem(KEY, JSON.stringify(s)) === false && !!storage.persistent;
     cache = { raw: null, state: null };
   };
+  // Role permissions are resolved from the saved table and hung on each user as a non-enumerable
+  // field, so they reach can() through the actor but are never written back by JSON.stringify.
+  const permsOf = s => resolveRolePermissions(s.rolePermissions);
+  function attachPerms(s) {
+    const perms = permsOf(s);
+    for (const u of s.users) {
+      Object.defineProperty(u, 'rolePerms', { value: perms, enumerable: false, configurable: true, writable: true });
+    }
+    return s;
+  }
   // The lists every saved state has had since the first version. Newer lists (notifications,
   // announcements, projects) may be missing from older saves and are read with `?? []`.
   const CORE_LISTS = ['users', 'periods', 'uploads', 'tasks', 'occs', 'reports', 'machines', 'logs', 'tools', 'requests'];
@@ -58,12 +70,12 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       const raw = storage.getItem(KEY);
       if (raw) {
         const s = JSON.parse(raw);
-        if (wellFormed(s)) return s;
+        if (wellFormed(s)) return attachPerms(s);
       }
     } catch { /* corrupt state: rebuild below */ }
     const fresh = seed(today(), now());
     save(fresh);
-    return fresh;
+    return attachPerms(fresh);
   }
   function loadForRead() {
     let raw = null;
@@ -74,6 +86,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     cache = { raw, state };
     return state;
   }
+  const sessionUser = (u, s) => ({ ...publicUser(u), rolePerms: permsOf(s) });
   // A malformed saved state (users not a list) means nobody is logged in, so Reset can still run.
   const actorOf = s => {
     const u = s.session && Array.isArray(s.users) && byId(s.users, s.session);
@@ -227,13 +240,13 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
 
   const store = {
     // ---- Session ----
-    session: () => read(s => { const u = actorOf(s); return u ? publicUser(u) : null; }),
+    session: () => read(s => { const u = actorOf(s); return u ? sessionUser(u, s) : null; }),
     login: (username, password) => write((s) => {
       const u = s.users.find(x => x.username === String(username).trim().toLowerCase());
       if (!u || u.password !== password) throw new Error('Wrong username or password.');
       if (!u.active) throw new Error('This account is locked.');
       s.session = u.id;
-      return publicUser(u);
+      return sessionUser(u, s);
     }, { auth: false }),
     logout: () => write(s => { s.session = null; }, { auth: false }),
     changePassword: (oldPassword, next) => write((s, me) => {
@@ -252,14 +265,17 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       if (!actorOf(s)) throw denied();
       return s.users.map(publicUser);
     }),
-    createUser: ({ username, displayName, rosterName, tempPassword }) => write((s, me) => {
+    createUser: ({ username, displayName, rosterName, tempPassword, role = 'staff' }) => write((s, me) => {
       need(me, 'users.create');
       const name = String(username).trim().toLowerCase();
       if (!name) throw new Error('Username is required.');
       if (s.users.some(u => u.username === name)) throw new Error('That username is taken.');
+      const nextRole = normalizeRole(role) ?? 'staff';
+      const allowed = assignableRoles(me);
+      const assignedRole = allowed.includes(nextRole) ? nextRole : 'staff';
       const user = {
         id: uuid(), username: name, displayName: String(displayName).trim(),
-        rosterName: String(rosterName).trim().toUpperCase(), role: 'member', phone: '',
+        rosterName: String(rosterName).trim().toUpperCase(), role: assignedRole, phone: '',
         password: tempPassword, active: true, mustChangePassword: true,
       };
       s.users.push(user);
@@ -284,9 +300,28 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
     }),
     setRole: (id, role) => write((s, me) => {
       const target = byId(s.users, id);
-      if (role !== 'manager' && role !== 'member') throw denied();
-      need(me, 'users.setRole', target);
-      target.role = role;
+      const next = normalizeRole(role);
+      if (!next) throw denied();
+      need(me, 'users.setRole', { ...target, nextRole: next });
+      target.role = next;
+    }),
+    getRolePermissions: () => read(s => permsOf(s)),
+    setRolePermission: (role, key, enabled) => write((s, me) => {
+      need(me, 'permissions.manage');
+      const r = normalizeRole(role);
+      if (!CONFIGURABLE_ROLES.includes(r)) throw denied();
+      if (!PERMISSION_DEFS.some(p => p.key === key)) throw denied();
+      const next = permsOf(s);
+      next[r][key] = !!enabled;
+      s.rolePermissions = next;
+      attachPerms(s);
+      return next;
+    }),
+    resetRolePermissions: () => write((s, me) => {
+      need(me, 'permissions.manage');
+      delete s.rolePermissions;
+      attachPerms(s);
+      return permsOf(s);
     }),
 
     // ---- Roster ----
@@ -485,6 +520,7 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
 
     // ---- Announcements ----
     createAnnouncement: ({ title, text = '', photos = [], pinDays = DEFAULT_PIN }) => writeWithPhotos(photos, (s, me, keys) => {
+      need(me, 'announcement.create');
       const t = String(title ?? '').trim();
       if (!t) throw new Error('Give it a title.');
       const at = now().toISOString();
@@ -701,8 +737,8 @@ export function createDemoStore({ storage, blobs, now = () => new Date(), seed =
       const log = byId(s.logs, logId);
       if (!log) return [];
       need(me, 'content.edit', { ownerId: log.by });
-      // Once rechecked, only a manager or the admin may take a Done back, so a result is never lost quietly.
-      if (log.review && me.role !== 'manager' && me.role !== 'admin') throw denied();
+      // Once rechecked, only roles with content.moderate may take a Done back, so a result is never lost quietly.
+      if (log.review && !can(me, 'content.moderate')) throw denied();
       s.logs = s.logs.filter(l => l.id !== logId);
       s.reports = s.reports.filter(r => r.logId !== logId);
       return log.photos;

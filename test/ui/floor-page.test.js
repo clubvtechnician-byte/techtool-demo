@@ -141,6 +141,45 @@ test('ticking Available asks the store with the opposite of the box', () => with
   assert.deepEqual(calls, [['o1', true], ['o1', false]]);
 }));
 
+test('mobile floor-tabs count open items only, toggle is-mobile-hidden, and keep zero internal links', async () => {
+  const mixedTasks = {
+    carried: [task('old-open')],
+    groups: [{
+      key: 'B',
+      label: 'Shift B',
+      items: [
+        task('open-1'),
+        task('done-1', { status: 'done', doneByName: 'Mr Cuong', doneAt: '2026-12-04T07:05:00Z' }),
+      ],
+    }],
+  };
+  // tickets fixture has 1 open (carried c1) + 1 done (a1) -> open count = 1.
+  // mixedTasks has 2 open (old-open, open-1) + 1 done (done-1) -> open count = 2.
+  const toHtml = String(renderFloorPage({ tickets, tasks: mixedTasks, now: NOW, activeTab: 'to' }));
+  assert.match(toHtml, /class="kiosk-head"/);
+  assert.match(toHtml, /data-action="toggle-theme"/);
+  assert.match(toHtml, /data-action="floor-tab" data-tab="to" aria-selected="true">[\s\S]*?Request to Tech <span class="floor-tab-count">1<\/span>/);
+  assert.match(toHtml, /data-action="floor-tab" data-tab="from" aria-selected="false">[\s\S]*?Request from Tech <span class="floor-tab-count">2<\/span>/);
+  assert.match(toHtml, /<section class="floor-col" aria-labelledby="floor-to-h">/);
+  assert.match(toHtml, /<section class="floor-col is-mobile-hidden" aria-labelledby="floor-from-h">/);
+  assert.doesNotMatch(toHtml, /#\/login|#\/board|class="sidebar"|class="bottom-nav"|class="tabs"|class="fab"|class="bell"/);
+
+  const fromHtml = String(renderFloorPage({ tickets, tasks: mixedTasks, now: NOW, activeTab: 'from' }));
+  assert.match(fromHtml, /data-action="floor-tab" data-tab="to" aria-selected="false"/);
+  assert.match(fromHtml, /data-action="floor-tab" data-tab="from" aria-selected="true"/);
+  assert.match(fromHtml, /<section class="floor-col is-mobile-hidden" aria-labelledby="floor-to-h">/);
+  assert.match(fromHtml, /<section class="floor-col" aria-labelledby="floor-from-h">/);
+
+  // Clicking the floor-tab handler switches activeTab and triggers refresh.
+  let refreshed = 0;
+  const ctx = { ...pageCtx(), refresh: () => { refreshed += 1; } };
+  floorPageView.handlers(ctx).click['floor-tab']({ dataset: { tab: 'from' } });
+  assert.equal(refreshed, 1);
+  assert.match(String(await floorPageView.render(ctx)), /<section class="floor-col is-mobile-hidden" aria-labelledby="floor-to-h">/);
+  // Restore default activeTab so module state stays clean.
+  floorPageView.handlers(ctx).click['floor-tab']({ dataset: { tab: 'to' } });
+});
+
 test('a double tap on Available tells Tech once and leaves it on', () => withClock(async () => {
   const calls = [];
   const ctx = pageCtx({ store: { setFloorAvailable: async (id, on) => { calls.push(on); } } });
